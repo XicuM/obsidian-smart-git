@@ -138,6 +138,15 @@ export class DiffView extends ItemView {
   }
 
   // --- Drawing ---
+  split = false;
+  sideBySide() {
+    const l = this.plugin.settings.layout;
+    return l === "split" || (l === "auto" && this.contentEl.clientWidth >= 900);
+  }
+
+  // In "auto", the layout follows the pane's width.
+  onResize() { if (!this.graph && !this.conflict && this.items.length && this.sideBySide() !== this.split) this.render(); }
+
   render() {
     const s = this.shown, bar = this.barEl, body = this.bodyEl, settings = this.plugin.settings;
     const top = body.scrollTop;
@@ -152,7 +161,7 @@ export class DiffView extends ItemView {
     };
     if (!this.graph && !this.conflict) {
       tool("unfold-vertical", "Whole file (f)", settings.wholeFile, () => this.key("f"));
-      tool("columns-2", "Side by side (s)", settings.split, () => this.key("s"));
+      tool("columns-2", `Layout: ${settings.layout === "auto" ? "side by side when wide" : settings.layout === "split" ? "side by side" : "unified"} (s)`, settings.layout !== "auto" && this.sideBySide(), () => this.key("s"));
     }
     // How much changed, for a commit, a stash or two refs.
     const files = this.items.filter((r) => r.kind === "f" && r.adds !== undefined);
@@ -167,7 +176,7 @@ export class DiffView extends ItemView {
     else if (this.conflict) this.renderConflict();
     else if (s.kind === "conflict") body.createDiv({ cls: "pane-empty", text: `${s.path} has no markers to pick from (a submodule, or one side deleted it): enter on it in the panel keeps one side.` });
     else if (!this.items.length) body.createDiv({ cls: "pane-empty", text: "No changes" });
-    else this.renderDiff(settings.split);
+    else this.renderDiff(this.split = this.sideBySide());
     this.paintFoot();
     body.scrollTop = top;
   }
@@ -296,7 +305,7 @@ export class DiffView extends ItemView {
     const s = this.shown, label = this.texts[this.lines[this.cur]?.row.src]?.label;
     const hints = this.conflict ? ["j/k conflict", "o ours", "t theirs", "b both", "u undo"]
       : this.graph ? ["click a commit to open it"]
-      : ["j/k line", "v range", "a hunk", ...(s.kind === "commit" ? ["space move out of commit"] : s.kind === "file" ? [label === "Staged changes" ? "space unstage" : "space stage", "d discard"] : []), "f full file", "s split"];
+      : ["j/k line", "v range", "a hunk", ...(s.kind === "commit" ? ["space move out of commit"] : s.kind === "file" ? [label === "Staged changes" ? "space unstage" : "space stage", "d discard"] : []), "f full file", "s layout"];
     this.footEl.setText([...hints, "esc back"].join(" · "));
   }
 
@@ -347,7 +356,7 @@ export class DiffView extends ItemView {
       },
       space: () => s?.kind === "commit" ? this.commitPatch() : s?.kind === "file" && this.stageLines(),
       d: () => s?.kind === "file" && this.discardLines(),
-      s: () => { settings.split = !settings.split; void this.plugin.saveSettings(); this.render(); },
+      s: () => { settings.layout = ({ auto: "split", split: "unified", unified: "auto" } as const)[settings.layout]; void this.plugin.saveSettings(); this.render(); },
       f: () => { settings.wholeFile = !settings.wholeFile; this.gaps = new Set(); void this.plugin.saveSettings(); this.load(); },
     };
     keys.down = keys.j; keys.up = keys.k;

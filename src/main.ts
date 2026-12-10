@@ -13,7 +13,8 @@ const DEFAULTS = {
   tabs: { files: "files", branches: "branches", commits: "commits", stash: "stash" } as Record<string, string>,
   folded: [] as string[],
   tree: true,
-  split: false,
+  // "auto" is side by side once the diff pane is 900px wide (VS Code's breakpoint), as in herdr.
+  layout: "auto" as "auto" | "split" | "unified",
   wholeFile: false,
   rebasePull: false,
 };
