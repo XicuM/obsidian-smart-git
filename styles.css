@@ -58,9 +58,9 @@
 .tree-item-inner.is-head { font-weight: var(--font-semibold); }
 .smart-git-folder { color: var(--text-muted); }
 .smart-git-staged { color: var(--color-green); }
-.smart-git-hash { flex: none; font-family: var(--font-monospace); font-size: var(--font-ui-smaller); color: var(--text-muted); }
-.smart-git-hash.is-ahead { color: var(--color-orange); }
-.smart-git-hash.is-copied { text-decoration: underline; color: var(--color-cyan); }
+.smart-git-hash { flex: none; font-family: var(--font-monospace); font-size: var(--font-ui-smaller); color: var(--color-yellow); }
+.smart-git-hash.is-ahead { color: var(--color-red); }
+.smart-git-hash.is-copied { text-decoration: underline; color: var(--text-accent); }
 .smart-git-todo { color: var(--color-purple); min-width: 3.5em; }
 .smart-git-refs { color: var(--text-accent); }
 
