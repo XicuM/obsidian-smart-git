@@ -3,8 +3,9 @@
 import { ItemView, Menu, Modal, Notice, setIcon, TFile, WorkspaceLeaf } from "obsidian";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "fs";
 import { relative, join } from "path";
+import { homedir } from "os";
 import {
-  git, findRoot, rebaseWith, parseStatus, parseLog, parseBranches, parseStash, parseSubmodules, parseRemotes, parseRefs, parseReflog,
+  git, findRoot, rebaseWith, parseStatus, parseLog, parseBranches, parseStash, parseSubmodules, parseWorktrees, parseRemotes, parseRefs, parseReflog,
   LOG_FORMAT, BRANCH_FORMAT, REF_FORMAT, REFLOG_FORMAT, File, Head, Submodule, Todo,
 } from "./git";
 import { ask, input, confirm, cancelAsks } from "./ask";
@@ -14,7 +15,7 @@ import type { Spec } from "./main";
 export const VIEW_GIT = "smart-git";
 
 const PANELS = [
-  { id: "files", tabs: [["files", "Files"], ["submodules", "Submodules"]] },
+  { id: "files", tabs: [["files", "Files"], ["worktrees", "Worktrees"], ["submodules", "Submodules"]] },
   { id: "branches", tabs: [["branches", "Branches"], ["remotes", "Remotes"], ["tags", "Tags"]] },
   { id: "commits", tabs: [["commits", "Commits"], ["reflog", "Reflog"]] },
   { id: "stash", tabs: [["stash", "Stash"]] },
@@ -33,7 +34,9 @@ interface RowData {
   id: string; text: string; file?: File; dir?: string; files?: File[]; depth?: number; name?: string; sub?: Submodule;
   branch?: ReturnType<typeof parseBranches>[number]; remote?: { name: string; url: string }; rbranch?: ReturnType<typeof parseRefs>[number];
   tag?: ReturnType<typeof parseRefs>[number]; reflog?: ReturnType<typeof parseReflog>[number]; stash?: ReturnType<typeof parseStash>[number];
-  commit?: ReturnType<typeof parseLog>[number]; todo?: Todo; n?: number; ahead?: boolean;
+  commit?: ReturnType<typeof parseLog>[number]; todo?: Todo; n?: number; worktree?: ReturnType<typeof parseWorktrees>[number];
+  // A commit: on no remote (unpushed), pushed, or already in main/master (merged), as lazygit colours them.
+  tone?: "unpushed" | "pushed" | "merged";
 }
 
 export class GitView extends ItemView {
@@ -41,13 +44,13 @@ export class GitView extends ItemView {
   head: Head = { oid: "", branch: "", upstream: "", ahead: 0, behind: 0 };
   files: File[] = []; branches: ReturnType<typeof parseBranches> = []; commits: ReturnType<typeof parseLog> = []; stash: ReturnType<typeof parseStash> = [];
   submodules: Submodule[] = []; remotes: ReturnType<typeof parseRemotes> = []; remoteBranches: ReturnType<typeof parseRefs> = []; tags: ReturnType<typeof parseRefs> = [];
-  reflog: ReturnType<typeof parseReflog> = [];
-  ops: string[] = []; todo: Todo[] = []; gitDir = ""; unpushed = 0; raw = ""; stamp = 0;
+  reflog: ReturnType<typeof parseReflog> = []; worktrees: ReturnType<typeof parseWorktrees> = [];
+  ops: string[] = []; todo: Todo[] = []; gitDir = ""; unpushed = new Set<string>(); unmerged = new Set<string>(); raw = ""; stamp = 0;
   panel = "files"; sel: Record<string, number> = {}; inRemote: string = null; copied: string[] = []; collapsed = new Set<string>();
   filterView: string = null; filterText = ""; diffBase: string = null;
   busy: string = null; acts = 0; note: string = null; error: string = null; loading = false; again = false;
   subject: HTMLInputElement; body: HTMLTextAreaElement; listEls: Record<string, HTMLElement> = {}; rowEls: Record<string, HTMLElement[]> = {};
-  headerEl: HTMLElement; noteEl: HTMLElement; sectionsEl: HTMLElement; hintsEl: HTMLElement; writing: () => void;
+  headerEl: HTMLElement; bannersEl: HTMLElement; noteEl: HTMLElement; sectionsEl: HTMLElement; hintsEl: HTMLElement; writing: () => void;
 
   constructor(leaf: WorkspaceLeaf, public plugin: SmartGit) { super(leaf); }
   getViewType() { return VIEW_GIT; }
@@ -62,6 +65,8 @@ export class GitView extends ItemView {
   async onOpen() {
     const el = this.contentEl;
     el.empty(); el.addClass("smart-git");
+    // herdr's own "blocked" colour (partly staged, a rebase under way), so the two panels match.
+    try { const c = (JSON.parse(readFileSync(join(homedir(), ".config", "herdr-app", "settings.json"), "utf8")) as { colors?: { blocked?: string } }).colors?.blocked; if (c) el.setCssProps({ "--smart-git-blocked": c }); } catch { /* no herdr: the theme's orange */ }
     el.tabIndex = -1;
     this.headerEl = el.createDiv("smart-git-header");
     // The commit box: a subject line, and a description while writing.
@@ -80,6 +85,7 @@ export class GitView extends ItemView {
       if (e.key === "Enter" && (e.ctrlKey || e.metaKey || f === this.subject)) { e.preventDefault(); this.act("Committing…", () => this.commit()); }
       else if (e.key === "Escape") { e.preventDefault(); el.focus(); }
     });
+    this.bannersEl = el.createDiv("smart-git-banners");
     this.noteEl = el.createDiv("smart-git-note");
     this.sectionsEl = el.createDiv("smart-git-sections");
     this.hintsEl = el.createDiv("smart-git-hints");
@@ -101,7 +107,7 @@ export class GitView extends ItemView {
 
   clear() {
     this.files = []; this.branches = []; this.commits = []; this.stash = []; this.submodules = []; this.remotes = []; this.remoteBranches = [];
-    this.tags = []; this.reflog = []; this.ops = []; this.todo = []; this.raw = ""; this.sel = {}; this.inRemote = null; this.diffBase = null;
+    this.tags = []; this.reflog = []; this.worktrees = []; this.unpushed = new Set(); this.unmerged = new Set(); this.ops = []; this.todo = []; this.raw = ""; this.sel = {}; this.inRemote = null; this.diffBase = null;
     this.head = { oid: "", branch: "", upstream: "", ahead: 0, behind: 0 };
   }
 
@@ -115,33 +121,38 @@ export class GitView extends ItemView {
     const soft = (p: Promise<string>) => p.catch(() => "");
     const subsShown = this.tabs.files === "submodules";
     try {
-      const [status, branches, log, stash, subs, subConfig, remotes, remoteBranches, tags, reflog, gitDir, unpushed] = await Promise.all([
+      const [status, branches, log, stash, subs, subConfig, worktrees, remotes, remoteBranches, tags, reflog, gitDir, unpushed, unmerged] = await Promise.all([
         git(root, ["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all"]),
         git(root, ["for-each-ref", "--sort=-committerdate", `--format=${BRANCH_FORMAT}`, "refs/heads"]),
         soft(git(root, ["log", `--format=${LOG_FORMAT}`, "-n", "300", "HEAD"])),
         git(root, ["stash", "list", "--format=%gd%x1f%cr%x1f%gs"]),
         subsShown ? soft(git(root, ["submodule", "status", "--recursive"])) : null,
         subsShown ? soft(git(root, ["config", "-z", "--file", ".gitmodules", "--get-regexp", "^submodule\\."])) : null,
+        soft(git(root, ["worktree", "list", "--porcelain"])),
         git(root, ["remote", "-v"]),
         git(root, ["for-each-ref", "--sort=-committerdate", `--format=${REF_FORMAT}`, "refs/remotes"]),
         git(root, ["for-each-ref", "--sort=-creatordate", `--format=${REF_FORMAT}`, "refs/tags"]),
         soft(git(root, ["reflog", `--format=${REFLOG_FORMAT}`, "-n", "300"])),
         git(root, ["rev-parse", "--absolute-git-dir"]),
-        // Commits on no remote, for a branch with no upstream to count them against.
-        soft(git(root, ["rev-list", "--count", "-n", "300", "HEAD", "--not", "--remotes"])),
+        // Commits on no remote, and commits not yet in main or master (here or on a remote).
+        soft(git(root, ["rev-list", "-n", "300", "HEAD", "--not", "--remotes"])),
+        soft(git(root, ["rev-list", "-n", "300", "HEAD", "--not", ...["main", "master"].flatMap((b) => [`--glob=refs/heads/${b}`, `--glob=refs/remotes/*/${b}`])])),
       ]);
       if (root !== this.repo) return;
       this.gitDir = gitDir.trim();
       const ops = Object.keys(OPS).filter((f) => existsSync(join(this.gitDir, f)));
       const todoFile = join(this.gitDir, "rebase-merge", "git-rebase-todo"), todoText = existsSync(todoFile) ? readFileSync(todoFile, "utf8") : "";
-      const raw = [status, branches, log, stash, subs, subConfig, remotes, remoteBranches, tags, reflog, ops.join(), todoText].join("\0\x1e");
+      const raw = [status, branches, log, stash, subs, subConfig, worktrees, remotes, remoteBranches, tags, reflog, ops.join(), todoText].join("\0\x1e");
       if (raw === this.raw && !this.error) return;
       this.raw = raw; this.error = null;
       const s = parseStatus(status), before = this.files.filter((f) => f.conflict).length;
       this.head = s.head; this.files = s.files; this.branches = parseBranches(branches);
       this.commits = parseLog(log); this.stash = parseStash(stash); if (subs !== null) this.submodules = parseSubmodules(subs, subConfig);
       this.remotes = parseRemotes(remotes); this.remoteBranches = parseRefs(remoteBranches); this.tags = parseRefs(tags); this.reflog = parseReflog(reflog);
-      this.unpushed = this.head.upstream ? this.head.ahead : this.remoteBranches.length ? +unpushed || 0 : 0;
+      this.worktrees = parseWorktrees(worktrees);
+      // With no remote branches every commit is "unpushed", which says nothing: those stay unmarked.
+      this.unpushed = new Set(this.remoteBranches.length ? unpushed.split("\n").filter(Boolean) : []);
+      this.unmerged = new Set(unmerged.split("\n").filter(Boolean));
       this.ops = ops;
       this.todo = todoText.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"))
         .map((l) => { const m = /^(\S+)\s*(.*)$/.exec(l); return { action: m[1], rest: m[2] }; });
@@ -165,6 +176,7 @@ export class GitView extends ItemView {
   rows(view: string): RowData[] {
     const q = view === this.filterView ? this.filterText.toLowerCase() : "";
     const keep = (r: RowData) => !q || r.text.toLowerCase().includes(q);
+    if (view === "worktrees") return this.worktrees.map((w) => ({ id: w.path, worktree: w, text: `${w.branch} ${w.path}` })).filter(keep);
     if (view === "submodules") return this.submodules.map((s) => ({ id: s.path, sub: s, text: `${s.name} ${s.path}` })).filter(keep);
     if (view === "branches") return this.branches.map((b) => ({ id: b.name, branch: b, text: b.name })).filter(keep);
     if (view === "remotes") return this.remotes.map((r) => ({ id: r.name, remote: r, text: `${r.name} ${r.url}` })).filter(keep);
@@ -175,7 +187,8 @@ export class GitView extends ItemView {
     if (view === "commits") {
       // A rebase's todo comes first, the last to be applied on top, as lazygit shows it.
       const todo = this.todo.map((t, n) => ({ id: `todo-${n}`, todo: t, n, text: t.rest })).reverse();
-      return [...todo, ...this.commits.map((c, n) => ({ id: c.hash, commit: c, ahead: n < this.unpushed, text: `${c.short} ${c.subject}` }))].filter(keep);
+      return [...todo, ...this.commits.map((c) => ({ id: c.hash, commit: c, text: `${c.short} ${c.subject}`,
+        tone: this.unpushed.has(c.hash) ? "unpushed" as const : this.unmerged.has(c.hash) ? "pushed" as const : "merged" as const }))].filter(keep);
     }
     return this.fileTree(q);
   }
@@ -235,6 +248,7 @@ export class GitView extends ItemView {
     else if (row.stash) s = { kind: "stash", ref: row.stash.ref, title: `${row.stash.ref}: ${row.stash.subject}` };
     else if (ref) s = { kind: "branch", name: ref, title: `Log of ${ref}` };
     else if (row.remote) s = { kind: "remote", name: row.remote.name, title: `Branches of ${row.remote.name}` };
+    else if (row.worktree) s = { kind: "branch", name: row.worktree.head, title: `${row.worktree.branch || "(detached)"} at ${row.worktree.path}` };
     else if (row.sub && row.sub.state !== "-") s = { kind: "status", title: `${row.sub.path}: all branches`, root: join(root, row.sub.path) };
     else s = { kind: "status", title: "All branches" };
     this.plugin.show({ root, stamp: this.stamp, ...s }, open);
@@ -489,7 +503,7 @@ export class GitView extends ItemView {
     const ref = this.refOf(row), short = row?.commit?.short ?? row?.reflog?.short ?? ref;
     const remoteOf = (name: string) => [name.slice(0, name.indexOf("/")), name.slice(name.indexOf("/") + 1)];
     const copy: Action = ["Copy name", () => ref && navigator.clipboard.writeText(ref)];
-    const diffAgainst: Action = ["Diff against this (W again to stop)", () => { if (ref) { this.diffBase = this.diffBase === ref ? null : ref; this.show(true); } }];
+    const diffAgainst: Action = ["Diff against this (W again to stop)", () => { if (ref) { this.diffBase = this.diffBase === ref ? null : ref; this.render(); this.show(true); } }];
     const mergeRebase: Record<string, Action> = { M: ["Merge into the current branch", () => ref && this.mergeInto(ref)], r: ["Rebase the current branch onto this", () => ref && this.rebaseOnto(ref)] };
     const setTodo = (action: string) => act("Updating rebase…", () => this.editTodo((t) => { t[row.n].action = action; }));
     const panelKeys: Record<string, Record<string, Action>> = {
@@ -550,6 +564,30 @@ export class GitView extends ItemView {
           if (where) appendFileSync(where, path + "\n");
         })],
         "`": [this.plugin.settings.tree ? "Show as a flat list" : "Show as a tree", () => { this.plugin.settings.tree = !this.plugin.settings.tree; void this.plugin.saveSettings(); this.render(); this.select("files", 0); }],
+      },
+      worktrees: {
+        enter: ["Switch to this worktree", () => row && this.go([row.id])],
+        space: () => row && this.go([row.id]),
+        "|11": null,
+        n: ["New worktree", act("Creating worktree…", async () => {
+          const r = await input(this.app, "New worktree", { placeholder: "Branch (an existing one, or a new one from HEAD)" });
+          const b = r?.text.trim();
+          if (!b) return;
+          const main = this.worktrees[0]?.path ?? this.repo;
+          const p = await input(this.app, "Worktree folder", { value: `${main}-${b.replace(/\//g, "-")}` });
+          if (!p?.text.trim()) return;
+          await this.w(["worktree", "add", ...(this.branches.some((x) => x.name === b) ? [p.text.trim(), b] : ["-b", b, p.text.trim()])]);
+        })],
+        d: ["Remove worktree", () => row && this.act("Removing worktree…", async () => {
+          if (row.id === this.worktrees[0]?.path) throw new Error("That's the main worktree");
+          if (!await confirm(this.app, `Remove worktree ${row.id}?`, row.worktree.branch, "Remove")) return;
+          try { await this.w(["worktree", "remove", row.id]); }
+          catch (e) {
+            if (!/modified or untracked|locked/.test(String((e as Error).message))) throw e;
+            if (await confirm(this.app, "It has uncommitted changes", String((e as Error).message), "Remove anyway (--force)")) await this.w(["worktree", "remove", "--force", row.id]);
+          }
+        })],
+        y: ["Copy path", () => row && navigator.clipboard.writeText(row.id)],
       },
       submodules: {
         enter: ["Open submodule", () => row && this.act("Opening…", () => this.enter(row.id))],
@@ -800,7 +838,12 @@ export class GitView extends ItemView {
       "[": () => this.cycleTab(-1), "]": () => this.cycleTab(1),
       ...Object.fromEntries(PANELS.map((p, n) => [String(n + 1), () => this.select(p.id, this.sel[this.viewOf(p.id)] ?? 0)])),
       // Out of a submodule.
-      esc: () => { if (this.filterView) this.stopFilter(); else if (this.stack.length > 1) this.go(this.stack.slice(0, -1)); },
+      esc: () => {
+        if (this.filterView) this.stopFilter();
+        else if (this.diffBase) { this.diffBase = null; this.render(); this.show(false); }
+        else if (this.copied.length) { this.copied = []; this.render(); }
+        else if (this.stack.length > 1) this.go(this.stack.slice(0, -1));
+      },
     };
     const own = panelKeys[view] ?? {};
     // A list's own key wins over the global one (g in commits resets, elsewhere goes to the top);
@@ -874,6 +917,7 @@ export class GitView extends ItemView {
   render() {
     if (!this.headerEl) return;
     this.renderHeader();
+    this.renderBanners();
     this.paintNote();
     const el = this.sectionsEl;
     el.empty(); this.listEls = {}; this.rowEls = {};
@@ -900,8 +944,6 @@ export class GitView extends ItemView {
     });
     // The branch: its menu has the remote commands; the counts push and pull.
     const hd = this.head, branch = h.createDiv("smart-git-branch");
-    const op = this.ops.find((o) => o !== "BISECT_LOG");
-    if (op) { const o = branch.createSpan({ text: OPS[op], cls: "smart-git-op" }); o.onclick = () => this.act("…", () => this.opMenu(op)); o.setAttr("aria-label", "Continue, skip or abort (m)"); }
     const chip = branch.createSpan({ cls: "smart-git-chip", attr: { "aria-label": "Fetch, pull, push" } });
     setIcon(chip.createSpan("smart-git-branch-icon"), "git-branch");
     chip.createSpan({ text: hd.branch === "(detached)" ? hd.oid.slice(0, 7) : hd.branch || "…" });
@@ -917,6 +959,24 @@ export class GitView extends ItemView {
     };
     if (hd.ahead) count(`↑${hd.ahead}`, "smart-git-ahead", "Push (shift-p)", "push");
     if (hd.behind) count(`↓${hd.behind}`, "smart-git-behind", "Pull (p)", "pull");
+  }
+
+  // What the repo is in the middle of, and the modes that change what lists show; a click does what the hint says.
+  renderBanners() {
+    const el = this.bannersEl;
+    el.empty();
+    const conflicts = this.files.filter((f) => f.conflict).length;
+    const banner = (text: string, hint: string, cls: string, click: () => void) => {
+      const b = el.createDiv("smart-git-banner " + cls);
+      b.createSpan({ text, cls: "smart-git-banner-text" }); b.createSpan({ text: hint, cls: "smart-git-faint" });
+      b.onclick = click;
+    };
+    for (const op of new Set(this.ops)) {
+      if (op === "BISECT_LOG") banner("Bisecting", "", "is-amber", () => {});
+      else banner(OPS[op] + (conflicts ? ` · ${conflicts} conflicted` : ""), "m continue / abort", "is-amber", () => this.act("…", () => this.opMenu(op)));
+    }
+    if (this.copied.length) banner(`${this.copied.length} copied for cherry-pick`, "V paste · esc clear", "is-accent", () => this.act("Cherry-picking…", () => this.paste()));
+    if (this.diffBase) banner(`Diffing against ${/^[0-9a-f]{40}$/.test(this.diffBase) ? this.diffBase.slice(0, 7) : this.diffBase}`, "W or esc to stop", "is-accent", () => { this.diffBase = null; this.render(); this.show(false); });
   }
 
   paintNote() {
@@ -964,13 +1024,15 @@ export class GitView extends ItemView {
       const back = head.createSpan({ text: `‹ ${this.inRemote}`, cls: "smart-git-crumb" });
       back.onclick = (e) => { e.stopPropagation(); this.inRemote = null; this.render(); this.select("branches", 0); };
     }
+    // Folded, the section still says what's selected in it.
+    if (folded) { const row = this.current(view); head.createSpan({ text: row?.name ?? row?.text ?? "", cls: "smart-git-summary" }); }
     const end = head.createDiv("smart-git-section-end");
     if (p.id === "files" && view === "files") {
       const t = end.createDiv({ cls: "clickable-icon", attr: { "aria-label": this.plugin.settings.tree ? "Show as a list (`)" : "Show as a tree (`)" } });
       setIcon(t, this.plugin.settings.tree ? "list-tree" : "list");
       t.onclick = (e) => { e.stopPropagation(); this.key("`"); };
     }
-    end.createSpan({ text: String(index + 1), cls: "smart-git-faint" });
+    end.createSpan({ text: String(index + 1), cls: "smart-git-faint smart-git-number" });
     const fold = end.createDiv("collapse-icon" + (folded ? " is-collapsed" : ""));
     setIcon(fold, "right-triangle");
     head.onclick = () => {
@@ -991,7 +1053,7 @@ export class GitView extends ItemView {
 
   // The number beside a list's name (lazygit's counts); null for none.
   count(view: string) {
-    const n: Record<string, number> = { files: this.files.length, submodules: this.submodules.length, branches: this.branches.length, commits: this.commits.length, stash: this.stash.length, tags: this.tags.length, remotes: this.remotes.length };
+    const n: Record<string, number> = { files: this.files.length, worktrees: this.worktrees.length, submodules: this.submodules.length, branches: this.branches.length, commits: this.commits.length, stash: this.stash.length, tags: this.tags.length, remotes: this.remotes.length };
     return n[view] ?? null;
   }
 
@@ -1000,12 +1062,13 @@ export class GitView extends ItemView {
     this.listEls[panel] = list;
     const rows = this.rows(view), els: HTMLElement[] = [];
     this.rowEls[panel] = els;
-    if (!rows.length) list.createDiv({ cls: "smart-git-empty", text: { files: "No changes", submodules: "No submodules", stash: "No stashes", commits: "No commits", tags: "No tags", remotes: "No remotes" }[view] ?? "None" });
+    if (!rows.length) list.createDiv({ cls: "smart-git-empty", text: { files: "No changes", worktrees: "No worktrees", submodules: "No submodules", stash: "No stashes", commits: "No commits", tags: "No tags", remotes: "No remotes" }[view] ?? "None" });
     rows.forEach((r, n) => {
       const el = list.createDiv("tree-item-self is-clickable smart-git-row");
       this.drawRow(el, r);
-      el.onclick = () => { this.contentEl.focus(); this.select(panel, n, true); };
-      el.ondblclick = () => { this.select(panel, n); this.key("enter"); };
+      // One click selects (a folder also folds); two stage a file, check out a branch, switch worktree, or open the rest.
+      el.onclick = (e) => { this.contentEl.focus(); this.select(panel, n, !r.dir); if (r.dir && e.detail === 1) this.key("enter"); };
+      el.ondblclick = () => { if (r.dir) return; this.select(panel, n); this.key(["files", "branches", "worktrees"].includes(view) ? "space" : "enter"); };
       el.oncontextmenu = (e) => { e.preventDefault(); this.select(panel, n); this.menu(e, view, r); };
       els.push(el);
     });
@@ -1016,44 +1079,67 @@ export class GitView extends ItemView {
     const inner = (text: string, cls = "") => el.createDiv({ cls: "tree-item-inner " + cls }).createSpan({ text, cls: "tree-item-inner-text" });
     const flair = (text: string, cls = "") => { if (text) el.createDiv("tree-item-flair-outer").createSpan({ text, cls: "tree-item-flair " + cls }); };
     if (r.depth) el.setCssProps({ "--smart-git-depth": String(r.depth) });
-    if (r.dir) {
-      el.addClass("mod-collapsible");
-      setIcon(el.createDiv("tree-item-icon collapse-icon" + (this.collapsed.has(r.dir) ? " is-collapsed" : "")), "right-triangle");
-      inner(r.name, "smart-git-folder");
-      const staged = r.files.every((f) => f.staged && !f.unstaged), some = r.files.some((f) => f.staged);
-      flair(staged ? "staged" : some ? "partly staged" : "", "smart-git-staged");
-    } else if (r.file) {
-      const f = r.file;
-      lead(f.untracked ? "U" : f.conflict ? "!" : (f.unstaged ? f.y : f.x).replace(".", " "), f.conflict ? "is-conflict" : f.untracked ? "is-new" : f.staged && !f.unstaged ? "is-staged" : "is-changed");
-      inner(r.name, f.conflict ? "is-conflict" : "");
-      flair(f.sub ? "submodule" : f.from ? `← ${f.from}` : f.staged && f.unstaged ? "partly staged" : f.staged ? "staged" : "", f.staged ? "smart-git-staged" : "");
+    // A file's name says what space would do: green staged, red untracked or conflicted. A folder's:
+    // green all staged, amber some, muted none.
+    if (r.dir || r.file) {
+      const f = r.file, files = f ? [f] : r.files;
+      const staged = files.every((x) => x.staged && !x.unstaged), some = files.some((x) => x.staged);
+      const tone = f ? (f.conflict || f.untracked ? "is-red" : staged ? "is-green" : "") : staged ? "is-green" : some ? "is-amber" : "is-muted";
+      if (r.dir) {
+        el.addClass("mod-collapsible");
+        setIcon(el.createDiv(`tree-item-icon collapse-icon ${tone}` + (this.collapsed.has(r.dir) ? " is-collapsed" : "")), "right-triangle");
+        inner(r.name + "/", tone);
+        const done = files.filter((x) => x.staged && !x.unstaged).length;
+        if (done && !staged) flair(`${done}/${files.length} staged`);
+        return;
+      }
+      // lazygit's two status letters: the index's (green) and the work tree's (red).
+      const xy = el.createSpan("smart-git-lead smart-git-xy");
+      xy.createSpan({ text: f.x === "." ? " " : f.x, cls: f.untracked ? "is-red" : "is-green" });
+      xy.createSpan({ text: f.y === "." ? " " : f.y, cls: "is-red" });
+      inner(r.name, tone);
+      // A submodule only says when its commit moved: that's what space stages here.
+      flair(f.sub ? `submodule${f.sub[1] === "C" ? ": new commit" : ""}` : f.from ? `← ${f.from}` : "");
+    } else if (r.worktree) {
+      const here = r.worktree.path === this.repo;
+      lead(here ? "*" : "", "is-head");
+      inner(r.worktree.branch || "(detached)", here ? "is-head" : "");
+      flair(r.worktree.path.replace(/^\/home\/[^/]+/, "~"));
     } else if (r.sub) {
-      lead(r.sub.state === "-" ? "○" : r.sub.state === "+" ? "◐" : r.sub.state === "U" ? "!" : "●", r.sub.state === " " ? "is-staged" : "is-changed");
-      inner(r.sub.name);
-      flair(r.sub.state === "-" ? "not checked out" : r.sub.describe || r.sub.hash.slice(0, 7));
+      lead(r.sub.state.trim(), r.sub.state === "+" ? "is-amber" : r.sub.state === "U" ? "is-red" : "");
+      inner(r.sub.name, r.sub.state === "-" ? "is-faint" : "");
+      flair(r.sub.state === "-" ? "not checked out" : "");
     } else if (r.branch) {
-      lead(r.branch.current ? "*" : "", "is-head");
-      inner(r.branch.name, r.branch.current ? "is-head" : "");
-      flair([r.branch.track.replace("ahead ", "↑").replace("behind ", "↓").replace(", ", " "), r.branch.when.replace(/ ago$/, "")].filter(Boolean).join("  "));
+      const b = r.branch, ahead = /ahead (\d+)/.exec(b.track || ""), behind = /behind (\d+)/.exec(b.track || "");
+      lead(b.current ? "*" : "", "is-head");
+      inner(b.name, b.current ? "is-head" : "");
+      if (ahead) el.createSpan({ text: `↑${ahead[1]}`, cls: "smart-git-lead is-green" });
+      if (behind) el.createSpan({ text: `↓${behind[1]}`, cls: "smart-git-lead is-red" });
+      flair(b.when.replace(/ ago$/, ""));
     } else if (r.remote) {
       inner(r.remote.name); flair(r.remote.url);
     } else if (r.rbranch) {
       inner(r.rbranch.name.slice(this.inRemote.length + 1)); flair(r.rbranch.when.replace(/ ago$/, ""));
     } else if (r.tag) {
-      inner(r.tag.name); flair(r.tag.subject);
+      inner(r.tag.name); flair([r.tag.subject, r.tag.when.replace(/ ago$/, "")].filter(Boolean).join("  "));
     } else if (r.todo) {
-      lead(r.todo.action, "smart-git-todo");
-      inner(r.todo.rest.replace(/^([0-9a-f]{7})[0-9a-f]*/, "$1"));
+      const [hash, ...subject] = r.todo.rest.split(" "), isHash = /^[0-9a-f]{7,40}$/.test(hash), a = r.todo.action;
+      lead(a, "smart-git-todo " + (a === "drop" ? "is-red" : a === "pick" ? "is-green" : "is-amber"));
+      if (isHash) lead(hash.slice(0, 7), "smart-git-hash is-faint");
+      inner(isHash ? subject.join(" ") : r.todo.rest, "is-muted");
     } else if (r.commit) {
-      lead(r.commit.short, "smart-git-hash" + (r.ahead ? " is-ahead" : "") + (this.copied.includes(r.id) ? " is-copied" : ""));
+      // Red: on no remote yet. Yellow: pushed. Green: already in main or master.
+      const copied = this.copied.includes(r.id);
+      lead(r.commit.short, "smart-git-hash " + (copied ? "is-copied" : `is-${r.tone}`));
+      if (copied) lead("◆", "is-copied");
       inner(r.commit.subject);
-      flair(r.commit.refs.split(", ").filter((x) => x && x !== "HEAD").map((x) => x.replace("HEAD -> ", "").replace("tag: ", "")).join(" "), "smart-git-refs");
+      flair(r.commit.refs.replace("HEAD -> ", "").replace(/tag: /g, ""), "smart-git-refs");
     } else if (r.reflog) {
       lead(r.reflog.short, "smart-git-hash" + (this.copied.includes(r.reflog.hash) ? " is-copied" : ""));
       inner(r.reflog.subject); flair(r.reflog.when.replace(/ ago$/, ""));
     } else if (r.stash) {
-      lead(r.stash.ref.replace(/^stash@\{(\d+)\}$/, "$1"), "smart-git-hash");
-      inner(r.stash.subject.replace(/^On [^:]+: /, "")); flair(r.stash.when.replace(/ ago$/, ""));
+      lead(r.stash.ref.replace("stash@", ""), "is-faint");
+      inner(r.stash.subject);
     }
   }
 

@@ -3,7 +3,9 @@
    diff tints), from the theme's variables. */
 
 /* The git panel */
-.smart-git { display: flex; flex-direction: column; padding: 0 !important; outline: none; overflow: hidden; }
+/* Names are full ink, as herdr draws them (Obsidian's tree rows are muted). --smart-git-blocked is
+   herdr's "blocked" colour (partly staged, a rebase under way); the panel reads yours from herdr. */
+.smart-git { --nav-item-color: var(--text-normal); --smart-git-blocked: var(--color-orange); display: flex; flex-direction: column; padding: 0 !important; outline: none; overflow: hidden; }
 .smart-git-header { flex: none; display: flex; align-items: center; gap: var(--size-4-2); padding: var(--size-4-3) var(--size-4-3) var(--size-4-2); }
 .smart-git-crumbs { flex: 1 1 auto; min-width: 0; display: flex; gap: var(--size-2-2); overflow: hidden; white-space: nowrap; font-weight: var(--font-semibold); }
 .smart-git-crumb { cursor: var(--cursor); color: var(--text-muted); }
@@ -13,7 +15,6 @@
 .smart-git-branch-icon { display: flex; --icon-size: var(--icon-xs); }
 .smart-git-chip { display: flex; align-items: center; gap: var(--size-2-1); padding: var(--size-2-1) var(--size-2-2); border-radius: var(--radius-s); cursor: var(--cursor); }
 .smart-git-chip:hover { background-color: var(--background-modifier-hover); color: var(--text-normal); }
-.smart-git-op { color: var(--text-warning); cursor: var(--cursor); }
 .smart-git-ahead { color: var(--color-green); }
 .smart-git-behind { color: var(--color-red); }
 .smart-git-faint { color: var(--text-faint); }
@@ -24,6 +25,14 @@
 .smart-git-commit-line .clickable-icon { position: absolute; inset-inline-end: var(--size-2-2); top: 50%; transform: translateY(-50%); }
 .smart-git-commit textarea { display: none; resize: vertical; min-height: 4.5em; }
 .smart-git-commit.is-writing textarea { display: block; }
+
+.smart-git-banners { flex: none; }
+.smart-git-banner { display: flex; align-items: center; gap: var(--size-4-2); padding: var(--size-2-2) var(--size-4-3); border-top: 1px solid var(--background-modifier-border); font-size: var(--font-ui-small); cursor: var(--cursor); }
+.smart-git-banner:hover { background-color: var(--background-modifier-hover); }
+.smart-git-banner-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--font-medium); }
+.smart-git-banner.is-amber .smart-git-banner-text { color: var(--smart-git-blocked); }
+.smart-git-banner.is-accent .smart-git-banner-text { color: var(--text-accent); }
+.smart-git-banners + .smart-git-note { margin-top: var(--size-4-2); }
 
 .smart-git-note { flex: none; margin: 0 var(--size-4-3) var(--size-4-2); padding: var(--size-2-2) var(--size-4-2); border-radius: var(--radius-s); background: var(--background-modifier-hover); color: var(--text-muted); font-size: var(--font-ui-small); white-space: pre-wrap; }
 .smart-git-note.is-error { color: var(--text-error); background: rgba(var(--background-modifier-error-rgb), 0.15); }
@@ -40,6 +49,8 @@
 .smart-git-section-end { margin-inline-start: auto; display: flex; align-items: center; gap: var(--size-2-3); }
 .smart-git-section-end .clickable-icon { padding: var(--size-2-1); --icon-size: var(--icon-xs); }
 .smart-git-section-head .collapse-icon { color: var(--text-faint); }
+.smart-git-summary { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--font-normal); }
+.smart-git-section.is-current .smart-git-number { color: var(--text-accent); }
 .smart-git-filter { width: 100%; }
 .smart-git-list { min-height: 0; overflow-y: auto; }
 .smart-git-empty { padding: var(--size-2-2) var(--size-2-3); font-size: var(--font-ui-small); color: var(--text-faint); }
@@ -50,19 +61,23 @@
 .smart-git-row .tree-item-inner { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .smart-git-row .tree-item-flair-outer { max-width: 45%; overflow: hidden; }
 .smart-git-row .tree-item-flair { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.smart-git-lead { flex: none; font-family: var(--font-monospace); font-size: var(--font-ui-smaller); }
-.smart-git-lead.is-changed { color: var(--color-orange); }
-.smart-git-lead.is-new, .smart-git-lead.is-staged { color: var(--color-green); }
-.smart-git-lead.is-conflict, .tree-item-inner.is-conflict { color: var(--text-error); }
+.smart-git-lead { flex: none; }
+.smart-git-xy { display: flex; min-width: 2ch; white-space: pre; font-size: var(--font-ui-smaller); }
 .smart-git-lead.is-head { color: var(--text-accent); min-width: 0.6em; }
-.tree-item-inner.is-head { font-weight: var(--font-semibold); }
-.smart-git-folder { color: var(--text-muted); }
-.smart-git-staged { color: var(--color-green); }
-.smart-git-hash { flex: none; font-family: var(--font-monospace); font-size: var(--font-ui-smaller); color: var(--color-yellow); }
-.smart-git-hash.is-ahead { color: var(--color-red); }
-.smart-git-hash.is-copied { text-decoration: underline; color: var(--text-accent); }
-.smart-git-todo { color: var(--color-purple); min-width: 3.5em; }
+.tree-item-inner.is-head { color: var(--text-accent); font-weight: var(--font-semibold); }
+.smart-git-hash { flex: none; color: var(--color-yellow); }
+.smart-git-todo { min-width: 3.5em; font-size: var(--font-ui-smaller); font-weight: var(--font-semibold); }
 .smart-git-refs { color: var(--text-accent); }
+/* What a colour means (as herdr and lazygit use them). Commits: red on no remote, yellow pushed, green in main. */
+.smart-git-row .is-red, .smart-git-hash.is-unpushed { color: var(--color-red); }
+.smart-git-row .is-green, .smart-git-hash.is-merged { color: var(--color-green); }
+.smart-git-row .is-amber { color: var(--smart-git-blocked); }
+/* A folder's triangle takes its name's colour, at full strength. */
+.smart-git-row .tree-item-icon { opacity: 1; }
+.smart-git-row .collapse-icon svg.svg-icon { color: inherit; }
+.smart-git-row .is-muted { color: var(--text-muted); }
+.smart-git-row .is-faint { color: var(--text-faint); }
+.smart-git-row .is-copied { color: var(--text-accent); }
 
 .smart-git-hints { flex: none; padding: var(--size-2-3) var(--size-4-3); border-top: 1px solid var(--background-modifier-border); font-size: var(--font-ui-smaller); color: var(--text-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 

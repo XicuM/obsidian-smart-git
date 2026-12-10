@@ -108,6 +108,17 @@ export function parseSubmodules(status: string, config: string): Submodule[] {
   return subs;
 }
 
+// `git worktree list --porcelain`: the main worktree first.
+export const parseWorktrees = (text: string) => text.split("\n\n").filter((b) => b.trim()).map((b) => {
+  const w = { path: "", head: "", branch: "" };
+  for (const l of b.split("\n")) {
+    if (l.startsWith("worktree ")) w.path = l.slice(9);
+    else if (l.startsWith("HEAD ")) w.head = l.slice(5);
+    else if (l.startsWith("branch ")) w.branch = l.slice(7).replace("refs/heads/", "");
+  }
+  return w;
+});
+
 // `git remote -v` (fetch urls).
 export const parseRemotes = (text: string) => text.split("\n").filter((l) => l.endsWith(" (fetch)")).map((l) => {
   const [name, url] = l.replace(/ \(fetch\)$/, "").split("\t");
