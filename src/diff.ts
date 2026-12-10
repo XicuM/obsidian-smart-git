@@ -1,7 +1,7 @@
 // The diff view: what the git panel selected. A file's unstaged and staged changes (lines to
 // stage, unstage or discard), a commit (lines to move out of it), a stash, two refs compared,
 // a file's conflicts (picked one by one), or a branch's log as a graph.
-// Ported from smart-git's diff.js.
+// Ported from smart-git's diff.js, and drawn like it.
 import { ItemView, Menu, setIcon, WorkspaceLeaf } from "obsidian";
 import { readFileSync, writeFileSync } from "fs";
 import { join } from "path";
@@ -13,14 +13,17 @@ import type { Spec } from "./main";
 
 export const VIEW_DIFF = "smart-git-diff";
 const LOGS = ["branch", "remote", "status"];
-const LANE = 12, ROW = 24;
+const LANE = 12, ROW = 24, CONTEXT = 3;
 
-interface Line { row: Row; src: number; hunk: number; els: HTMLElement[] }
+// A row as drawn: a diff row with the section it's in (`src`, an index of `texts`), its hunk,
+// and for a gap the key that opens it.
+interface Item extends Row { src?: number; hunk?: number; gap?: string; adds?: number; dels?: number }
+interface Line { row: Item; els: HTMLElement[] }
 
 // The git commands whose output the view shows, each under a label (null: none).
-function sources(s: Spec, whole: boolean): [string, string[]][] {
+function sources(s: Spec): [string, string[]][] {
   // a/ and b/ whatever the user's config (diff.mnemonicPrefix, diff.noprefix): rows parse paths.
-  const flags = ["--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--submodule=log", `-U${whole ? 100000 : 3}`];
+  const flags = ["--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--submodule=log", `-U${CONTEXT}`];
   if (s.kind === "file") {
     const out: [string, string[]][] = [], path = ["--", s.path];
     if (s.unstaged) out.push(["Unstaged changes", s.untracked ? ["diff", "--no-index", ...flags, "--", "/dev/null", s.path] : ["diff", ...flags, ...path]]);
@@ -28,7 +31,8 @@ function sources(s: Spec, whole: boolean): [string, string[]][] {
     if (s.staged) out.push(["Staged changes", ["diff", "--cached", ...flags, ...path]]);
     return out;
   }
-  if (s.kind === "commit") return [[null, ["show", ...flags, "--format=%h · %an · %ar%n%n%w(0,4,4)%B", s.hash]]];
+  // A meta line (hash, refs, author, when) the view draws as one row, then the message.
+  if (s.kind === "commit") return [[null, ["show", ...flags, "--format=\x1e%h%x1f%D%x1f%an%x1f%ar%n%B", s.hash]]];
   if (s.kind === "range") return [[null, ["diff", ...flags, s.from, s.to]]];
   if (s.kind === "stash") return [[null, ["stash", "show", "-p", ...flags, "--include-untracked", s.ref]]];
   // Children before parents, as the lanes need; a stash's index commit isn't history.
@@ -39,9 +43,9 @@ function sources(s: Spec, whole: boolean): [string, string[]][] {
 }
 
 export class DiffView extends ItemView {
-  shown: Spec = null; texts: { label: string; text: string }[] = []; lines: Line[] = []; cur = 0; anchor: number = null;
-  conflict: ConflictPart[] = null; ci = 0; undo: string[] = []; back: Spec = null;
-  error: string = null; failed: string = null; gen = 0; bodyEl: HTMLElement; barEl: HTMLElement;
+  shown: Spec = null; texts: { label: string; text: string }[] = []; items: Item[] = []; lines: Line[] = []; cur = 0; anchor: number = null;
+  conflict: ConflictPart[] = null; graph: LogRow[] = null; ci = 0; undo: string[] = []; back: Spec = null; gaps = new Set<string>();
+  error: string = null; failed: string = null; gen = 0; barEl: HTMLElement; bodyEl: HTMLElement; footEl: HTMLElement;
 
   constructor(leaf: WorkspaceLeaf, public plugin: SmartGit) { super(leaf); }
   getViewType() { return VIEW_DIFF; }
@@ -53,6 +57,7 @@ export class DiffView extends ItemView {
     el.empty(); el.addClass("smart-git-diff"); el.tabIndex = -1;
     this.barEl = el.createDiv("smart-git-bar");
     this.bodyEl = el.createDiv("smart-git-diff-body");
+    this.footEl = el.createDiv("smart-git-hints");
     this.registerDomEvent(el, "keydown", (e) => { if (this.key(keyOf(e))) { e.preventDefault(); e.stopPropagation(); } });
     this.load();
   }
@@ -62,19 +67,52 @@ export class DiffView extends ItemView {
   load() {
     const s = this.s;
     if (!this.bodyEl) return;
-    if (!s) { this.bodyEl.empty(); this.bodyEl.createDiv({ cls: "smart-git-empty", text: "Select something in the git panel." }); return; }
+    if (!s) { this.bodyEl.empty(); this.bodyEl.createDiv({ cls: "pane-empty", text: "Select something in the git panel." }); return; }
     const gen = ++this.gen;
     // The same thing again (changed on disk, or a line staged): keep the place.
     const same = s.kind === this.shown?.kind && s.title === this.shown?.title;
+    if (!same) this.gaps = new Set();
+    const whole = this.plugin.settings.wholeFile;
     void (async () => {
-      const texts: { label: string; text: string }[] = [];
+      const texts: { label: string; text: string }[] = [], items: Item[] = [];
       let conflict: ConflictPart[] = null, graph: LogRow[] = null, error: string = null;
       try {
         if (s.kind === "conflict" && !s.whole) conflict = parseConflicts(readFileSync(join(s.root, s.path), "utf8"));
-        else if (LOGS.includes(s.kind)) graph = logRows(await git(s.root, sources(s, false)[0][1]));
-        else if (s.kind !== "conflict") for (const [label, args] of sources(s, this.plugin.settings.wholeFile)) {
+        else if (LOGS.includes(s.kind)) graph = logRows(await git(s.root, sources(s)[0][1]));
+        else if (s.kind !== "conflict") for (const [label, args] of sources(s)) {
           const text = await git(s.root, args);
-          if (!label || text.trim()) texts.push({ label, text });
+          if (label && !text.trim()) continue;
+          const src = texts.push({ label, text }) - 1;
+          if (label && label !== texts[src - 1]?.label) items.push({ kind: "s", text: label });
+          // A file's lines on the new side, for the gaps that are open.
+          const files = new Map<string, string[]>();
+          const newSide = async (path: string) => {
+            if (!files.has(path)) {
+              const spec = label === "Unstaged changes" || label === "Untracked files" ? null : label === "Staged changes" ? `:${path}`
+                : s.kind === "commit" ? `${s.hash}:${path}` : s.kind === "range" ? `${s.to}:${path}` : `${s.ref}:${path}`;
+              let t: string = null;
+              if (spec) t = await git(s.root, ["show", spec]).catch((): string => null);
+              else try { t = readFileSync(join(s.root, path), "utf8"); } catch { t = null; }
+              files.set(path, t?.split("\n") ?? null);
+            }
+            return files.get(path);
+          };
+          let hunk = 0, file: Item = null;
+          for (const r of diffRows(text, CONTEXT).rows as Item[]) {
+            r.src = src;
+            if (r.kind === "f") { file = r; r.adds = r.dels = 0; }
+            if (r.kind === "+" && file) file.adds++;
+            if (r.kind === "-" && file) file.dels++;
+            if (r.kind === "@") hunk++;
+            r.hunk = hunk;
+            if (r.kind !== "g") { items.push(r); continue; }
+            // Whole file (f) opens every gap; a click flips one from how f has it.
+            const gap = `${src}|${r.path}|${r.from}`, lines = whole !== this.gaps.has(gap) ? await newSide(r.path) : null;
+            if (!lines) { items.push({ ...r, gap }); continue; }
+            const to = r.to ?? lines.length - (lines.at(-1) === "" ? 1 : 0);
+            for (let n = r.from; n <= to; n++) items.push({ kind: " ", old: r.old + n - r.from, new: n, text: lines[n - 1] ?? "", src, hunk });
+            if (to >= r.from && !whole) items.push({ kind: "g", gap, src, text: "hide unchanged lines", hunk });
+          }
         }
       } catch (e) { error = String((e as Error).message ?? e); }
       if (gen !== this.gen) return;
@@ -82,9 +120,9 @@ export class DiffView extends ItemView {
       error ??= this.failed; this.failed = null;
       if (!same) { this.cur = 0; this.ci = 0; this.undo = []; }
       if (s.kind !== "commit") this.back = null;
-      this.anchor = null; this.shown = s; this.texts = texts; this.conflict = conflict; this.error = error;
+      this.anchor = null; this.shown = s; this.texts = texts; this.items = items; this.conflict = conflict; this.graph = graph; this.error = error;
       (this.leaf as WorkspaceLeaf & { updateHeader?: () => void }).updateHeader?.();
-      try { this.render(graph); } catch (e) { this.bodyEl.createDiv({ cls: "smart-git-note is-error", text: String((e as Error).stack ?? e) }); }
+      try { this.render(); } catch (e) { this.bodyEl.createDiv({ cls: "smart-git-note is-error", text: String((e as Error).stack ?? e) }); }
     })();
   }
 
@@ -100,56 +138,114 @@ export class DiffView extends ItemView {
   }
 
   // --- Drawing ---
-  render(graph: LogRow[]) {
-    const s = this.shown, bar = this.barEl, body = this.bodyEl;
+  render() {
+    const s = this.shown, bar = this.barEl, body = this.bodyEl, settings = this.plugin.settings;
+    const top = body.scrollTop;
     bar.empty(); body.empty(); this.lines = [];
-    if (this.back) { const b = bar.createSpan({ text: "‹ Graph", cls: "smart-git-crumb" }); b.onclick = () => { const to = this.back; this.back = null; this.plugin.show(to, false); }; }
-    bar.createSpan({ text: s.title, cls: "smart-git-title" });
+    const title = bar.createDiv("smart-git-bar-title");
+    if (this.back) { const b = title.createSpan({ text: "‹ Graph", cls: "smart-git-crumb" }); b.onclick = () => { const to = this.back; this.back = null; this.plugin.show(to, false); }; }
+    title.createSpan({ text: s.title, cls: "smart-git-title" });
+    const tools = title.createDiv("smart-git-tools");
     const tool = (icon: string, label: string, on: boolean, run: () => void) => {
-      const b = bar.createDiv({ cls: "clickable-icon" + (on ? " is-active" : ""), attr: { "aria-label": label } });
+      const b = tools.createDiv({ cls: "clickable-icon" + (on ? " is-active" : ""), attr: { "aria-label": label } });
       setIcon(b, icon); b.onclick = run;
     };
-    if (!graph && !this.conflict) {
-      tool("columns-2", "Side by side (s)", this.plugin.settings.split, () => this.key("s"));
-      tool("unfold-vertical", "Whole file (f)", this.plugin.settings.wholeFile, () => this.key("f"));
+    if (!this.graph && !this.conflict) {
+      tool("unfold-vertical", "Whole file (f)", settings.wholeFile, () => this.key("f"));
+      tool("columns-2", "Side by side (s)", settings.split, () => this.key("s"));
+    }
+    // How much changed, for a commit, a stash or two refs.
+    const files = this.items.filter((r) => r.kind === "f" && r.adds !== undefined);
+    if (["commit", "stash", "range"].includes(s.kind) && files.length) {
+      const stat = bar.createDiv("smart-git-stat");
+      stat.createSpan({ text: `${files.length} file${files.length > 1 ? "s" : ""} changed` });
+      stat.createSpan({ text: `+${files.reduce((n, f) => n + f.adds, 0)}`, cls: "smart-git-ahead" });
+      stat.createSpan({ text: `-${files.reduce((n, f) => n + f.dels, 0)}`, cls: "smart-git-behind" });
     }
     if (this.error) body.createDiv({ cls: "smart-git-note is-error", text: this.error });
-    if (graph) return this.renderGraph(graph);
-    if (this.conflict) return this.renderConflict();
-    if (s.kind === "conflict") { body.createDiv({ cls: "smart-git-empty", text: `${s.path} has no markers to pick from (a submodule, or one side deleted it): enter on it in the panel keeps one side.` }); return; }
-    if (!this.texts.length) { body.createDiv({ cls: "smart-git-empty", text: "No changes" }); return; }
-    let hunk = 0;
-    const split = this.plugin.settings.split;
-    this.texts.forEach((t, src) => {
-      if (t.label) body.createDiv({ cls: "smart-git-label", text: t.label });
-      const { rows, truncated } = diffRows(t.text);
-      if (truncated) body.createDiv({ cls: "smart-git-note", text: `Showing the first 20000 of ${truncated} lines.` });
-      const line = (r: Row) => { let l = this.lines.find((x) => x.row === r); if (!l) { l = { row: r, src, hunk, els: [] }; this.lines.push(l); } return l; };
-      const draw = (parent: HTMLElement, r: Row, side?: "left" | "right") => {
-        const el = parent.createDiv("smart-git-line kind-" + (r ? (r.kind === " " ? "ctx" : r.kind === "+" ? "add" : r.kind === "-" ? "del" : r.kind === "@" ? "hunk" : r.kind === "f" ? "file" : "head") : "none"));
-        if (!r) return el;
-        if (r.kind === "f") { el.setText(r.text); for (const n of r.notes ?? []) el.createSpan({ text: n, cls: "smart-git-dim" }); return el; }
-        if (r.kind === "@" || r.kind === "h") { el.setText(r.kind === "@" ? `@@ ${r.line}${r.text ? "  " + r.text : ""}` : r.text); if (r.tone) el.addClass(r.tone === "+" ? "kind-add" : "kind-del"); return el; }
-        const nums = side === "left" ? [r.old] : side === "right" ? [r.new] : [r.old, r.new];
-        for (const n of nums) el.createSpan({ text: n ? String(n) : "", cls: "smart-git-num" });
-        const text = el.createSpan("smart-git-text");
-        if (r.hl) { text.appendText(r.text.slice(0, r.hl[0])); text.createSpan({ text: r.text.slice(r.hl[0], r.hl[1]), cls: "smart-git-hl" }); text.appendText(r.text.slice(r.hl[1])); }
-        else text.setText(r.text);
-        if (r.raw !== undefined) {
-          const l = line(r); l.els.push(el);
-          el.onclick = (e) => { const n = this.lines.indexOf(l); if (e.shiftKey) { this.anchor ??= this.cur; } else this.anchor = null; this.cur = n; this.paint(); this.contentEl.focus(); };
-          el.oncontextmenu = (e) => { e.preventDefault(); const n = this.lines.indexOf(l); if (!this.selected().includes(l)) { this.cur = n; this.anchor = null; } this.paint(); this.menu(e); };
-        }
-        return el;
-      };
-      if (!split) for (const r of rows) { if (r.kind === "@") hunk++; draw(body, r); }
-      else for (const p of splitRows(rows)) {
-        if (p.kind === "@") hunk++;
-        if (p.kind !== "~" && p.kind !== " ") { draw(body, p.left); continue; }
-        const pair = body.createDiv("smart-git-pair");
-        draw(pair, p.left, "left"); draw(pair, p.right, "right");
+    if (this.graph) this.renderGraph(this.graph);
+    else if (this.conflict) this.renderConflict();
+    else if (s.kind === "conflict") body.createDiv({ cls: "pane-empty", text: `${s.path} has no markers to pick from (a submodule, or one side deleted it): enter on it in the panel keeps one side.` });
+    else if (!this.items.length) body.createDiv({ cls: "pane-empty", text: "No changes" });
+    else this.renderDiff(settings.split);
+    this.paintFoot();
+    body.scrollTop = top;
+  }
+
+  renderDiff(split: boolean) {
+    const body = this.bodyEl;
+    // A commit's message: its lines, drawn as one block before its first file.
+    let header = this.shown.kind === "commit", message: string[] = [];
+    const endMessage = () => {
+      const text = message.join("\n").trim();
+      if (text) body.createDiv({ cls: "smart-git-message", text });
+      message = []; header = false;
+    };
+    const num = (el: HTMLElement, n: number) => el.createSpan({ text: n ? String(n) : "", cls: "smart-git-num" });
+    const sign = (el: HTMLElement, r: Row) => el.createSpan({ text: r?.kind === "+" ? "+" : r?.kind === "-" ? "-" : "", cls: "smart-git-sign" });
+    const text = (el: HTMLElement, r: Row) => {
+      const t = el.createSpan("smart-git-text");
+      if (!r) return;
+      if (r.hl) { t.appendText(r.text.slice(0, r.hl[0])); t.createSpan({ text: r.text.slice(r.hl[0], r.hl[1]), cls: "smart-git-hl" }); t.appendText(r.text.slice(r.hl[1])); }
+      else t.setText(r.text);
+    };
+    const kind = (r: Row) => !r ? "none" : r.kind === "+" ? "add" : r.kind === "-" ? "del" : "ctx";
+    // A changed line can be picked: click, shift-click for a range, right-click for its menu.
+    const pickable = (el: HTMLElement, r: Item) => {
+      if (r?.raw === undefined) return;
+      let l = this.lines.find((x) => x.row === r);
+      if (!l) { l = { row: r, els: [] }; this.lines.push(l); }
+      l.els.push(el);
+      const line = l;
+      el.onclick = (e) => { const n = this.lines.indexOf(line); if (e.shiftKey) this.anchor ??= this.cur; else this.anchor = null; this.cur = n; this.paint(); this.contentEl.focus(); };
+      el.oncontextmenu = (e) => { e.preventDefault(); if (!this.selected().includes(line)) { this.cur = this.lines.indexOf(line); this.anchor = null; } this.paint(); this.menu(e); };
+    };
+    const rows = split ? splitRows(this.items) : this.items.map((r) => ({ kind: r.kind === "+" || r.kind === "-" ? "~" : r.kind, left: r, right: r }));
+    for (const p of rows) {
+      const r = (p.left ?? p.right) as Item;
+      if (p.kind === "s") { body.createDiv({ cls: "smart-git-label", text: r.text }); continue; }
+      if (p.kind === "f") {
+        endMessage();
+        const f = body.createDiv("smart-git-file");
+        f.createSpan({ text: r.text, cls: "smart-git-file-name" });
+        if (r.adds !== undefined) { f.createSpan({ text: `+${r.adds}`, cls: "smart-git-ahead" }); f.createSpan({ text: `-${r.dels}`, cls: "smart-git-behind" }); }
+        for (const n of r.notes ?? []) f.createSpan({ text: n, cls: "smart-git-faint" });
+        continue;
       }
-    });
+      if (p.kind === "g") {
+        const g = body.createDiv({ cls: "smart-git-gap", text: `⋯ ${r.text}` });
+        g.onclick = () => { if (!this.gaps.delete(r.gap)) this.gaps.add(r.gap); this.load(); };
+        continue;
+      }
+      if (p.kind === "@") { body.createDiv({ cls: "smart-git-hunk", text: `L${r.line}${r.text ? "  " + r.text : ""}` }); continue; }
+      if (p.kind === "h") {
+        // A commit's meta line, then its message, before its first file.
+        if (r.text.startsWith("\x1e")) {
+          const [hash, refs, author, when] = r.text.slice(1).split("\x1f"), m = body.createDiv("smart-git-meta");
+          m.createSpan({ text: hash, cls: "smart-git-hash" });
+          for (const ref of refs ? refs.split(", ") : []) if (ref !== "HEAD") m.createSpan({ text: ref.replace("HEAD -> ", "").replace("tag: ", ""), cls: "smart-git-ref" });
+          m.createSpan({ text: author, cls: "smart-git-author" });
+          m.createSpan({ text: when, cls: "smart-git-faint" });
+          continue;
+        }
+        if (header) { message.push(r.text); continue; }
+        body.createDiv({ cls: "smart-git-line kind-head" + (r.tone ? ` kind-${r.tone === "+" ? "add" : "del"}` : ""), text: r.text || " " });
+        continue;
+      }
+      if (!split) {
+        const el = body.createDiv(`smart-git-line kind-${kind(r)}`);
+        num(el, r.old); num(el, r.new); sign(el, r); text(el, r);
+        pickable(el, r);
+        continue;
+      }
+      const pair = body.createDiv("smart-git-pair");
+      for (const [side, x] of [["left", p.left], ["right", p.right]] as const) {
+        const el = pair.createDiv(`smart-git-line kind-${kind(x)}`);
+        num(el, side === "left" ? x?.old : x?.new); sign(el, x); text(el, x);
+        pickable(el, x);
+      }
+    }
+    endMessage();
     this.paint();
   }
 
@@ -166,8 +262,8 @@ export class DiffView extends ItemView {
       svg.createSvg("circle", { attr: { cx: x(r.lane), cy: ROW / 2, r: 3.5 }, cls: [`lane-${r.lane % 6}`, ...(r.refs[0]?.tone === "head" ? ["is-head"] : [])] });
       el.createSpan({ text: r.short, cls: "smart-git-hash" });
       for (const l of r.refs) el.createSpan({ text: l.name + (l.remotes?.length ? ` | ${l.remotes.join(" ")}` : ""), cls: `smart-git-ref is-${l.tone}` });
-      el.createSpan({ text: r.subject, cls: "smart-git-name" });
-      el.createSpan({ text: `${r.author}, ${r.when}`, cls: "smart-git-dim" });
+      el.createSpan({ text: r.subject, cls: "smart-git-subject" });
+      el.createSpan({ text: `${r.author}, ${r.when}`, cls: "smart-git-faint" });
       el.onclick = () => { this.back = this.shown; this.plugin.show({ root: this.shown.root, kind: "commit", hash: r.hash, title: `${r.short} ${r.subject}` }, false); };
     }
   }
@@ -176,23 +272,32 @@ export class DiffView extends ItemView {
     const body = this.bodyEl, parts = this.conflict;
     const conflicts = parts.filter((p) => !Array.isArray(p)) as Conflict[];
     if (!conflicts.length) body.createDiv({ cls: "smart-git-note", text: "No conflict markers left: stage the file (space in the panel) to mark it resolved." });
-    else body.createDiv({ cls: "smart-git-note", text: `${conflicts.length} conflict${conflicts.length > 1 ? "s" : ""}. j/k move between them; o, t, b keep ours, theirs or both; u undoes.` });
-    let c = 0;
+    let c = 0, line = 1;
+    const row = (parent: HTMLElement, cls: string, t: string) => { const el = parent.createDiv(`smart-git-line ${cls}`); el.createSpan({ text: String(line++), cls: "smart-git-num" }); el.createSpan("smart-git-sign"); el.createSpan({ text: t || " ", cls: "smart-git-text" }); };
     for (const p of parts) {
-      if (Array.isArray(p)) { for (const t of p) body.createDiv({ cls: "smart-git-line kind-ctx", text: t || " " }); continue; }
+      if (Array.isArray(p)) { for (const t of p) row(body, "kind-ctx", t); continue; }
       const n = c++, box = body.createDiv("smart-git-conflict" + (n === this.ci ? " is-selected" : ""));
       const links = box.createDiv("smart-git-conflict-links");
       for (const [how, label] of [["ours", "Keep ours"], ["theirs", "Keep theirs"], ["both", "Keep both"], ...(p.base ? [["base", "Keep base"]] : [])]) {
         const a = links.createEl("a", { text: label }); a.onclick = () => { this.ci = n; this.resolve(how); };
       }
-      box.createDiv({ cls: "smart-git-line kind-head", text: p.head });
-      for (const t of p.ours) box.createDiv({ cls: "smart-git-line kind-ours", text: t || " " });
-      if (p.base) { box.createDiv({ cls: "smart-git-line kind-head", text: p.mid }); for (const t of p.base) box.createDiv({ cls: "smart-git-line kind-base", text: t || " " }); }
-      box.createDiv({ cls: "smart-git-line kind-head", text: "=======" });
-      for (const t of p.theirs) box.createDiv({ cls: "smart-git-line kind-theirs", text: t || " " });
-      box.createDiv({ cls: "smart-git-line kind-head", text: p.tail });
+      row(box, "kind-marker", p.head);
+      for (const t of p.ours) row(box, "kind-ours", t);
+      if (p.base) { row(box, "kind-marker", p.mid); for (const t of p.base) row(box, "kind-base", t); }
+      row(box, "kind-marker", "=======");
+      for (const t of p.theirs) row(box, "kind-theirs", t);
+      row(box, "kind-marker", p.tail);
     }
-    this.bodyEl.querySelectorAll(".smart-git-conflict")[this.ci]?.scrollIntoView({ block: "nearest" });
+    body.querySelectorAll(".smart-git-conflict")[this.ci]?.scrollIntoView({ block: "nearest" });
+  }
+
+  // The keys that work here, as the panel's footer shows its own.
+  paintFoot() {
+    const s = this.shown, label = this.texts[this.lines[this.cur]?.row.src]?.label;
+    const hints = this.conflict ? ["j/k conflict", "o ours", "t theirs", "b both", "u undo"]
+      : this.graph ? ["click a commit to open it"]
+      : ["j/k line", "v range", "a hunk", ...(s.kind === "commit" ? ["space move out of commit"] : s.kind === "file" ? [label === "Staged changes" ? "space unstage" : "space stage", "d discard"] : []), "f full file", "s split"];
+    this.footEl.setText([...hints, "esc back"].join(" · "));
   }
 
   // The selected changed lines: the range from the anchor (v, shift-click) in one section, or the cursor's.
@@ -201,28 +306,24 @@ export class DiffView extends ItemView {
     if (!cur) return [];
     if (this.anchor === null) return [cur];
     const [a, b] = [Math.min(this.anchor, this.cur), Math.max(this.anchor, this.cur)];
-    return this.lines.slice(a, b + 1).filter((l) => l.src === cur.src);
+    return this.lines.slice(a, b + 1).filter((l) => l.row.src === cur.row.src);
   }
 
   paint() {
     const sel = new Set(this.selected());
     this.lines.forEach((l, n) => l.els.forEach((el) => { el.toggleClass("is-selected", sel.has(l)); el.toggleClass("is-cursor", n === this.cur); }));
     this.lines[this.cur]?.els[0]?.scrollIntoView({ block: "nearest" });
-    // What the selection can do, in the bar.
-    this.barEl.querySelector(".smart-git-hints")?.remove();
-    if (!sel.size) return;
-    const hints = this.barEl.createSpan("smart-git-hints"), label = this.texts[this.lines[this.cur].src]?.label;
-    hints.setText(this.shown.kind === "commit" ? "space: move lines out of the commit" : label === "Staged changes" ? "space: unstage lines" : label ? "space: stage lines · d: discard" : "");
+    if (this.footEl && this.shown) this.paintFoot();
   }
 
   menu(e: MouseEvent) {
-    const m = new Menu(), s = this.shown, label = this.texts[this.lines[this.cur]?.src]?.label;
+    const m = new Menu(), s = this.shown, label = this.texts[this.lines[this.cur]?.row.src]?.label;
     if (s.kind === "file") {
-      m.addItem((i) => i.setTitle(label === "Staged changes" ? "Unstage selected lines" : "Stage selected lines").onClick(() => this.stageLines()));
-      if (label === "Unstaged changes") m.addItem((i) => i.setTitle("Discard selected lines").setWarning(true).onClick(() => this.discardLines()));
-      m.addItem((i) => i.setTitle("Select hunk").onClick(() => this.key("a")));
+      m.addItem((i) => i.setTitle(label === "Staged changes" ? "Unstage selected lines" : "Stage selected lines").setIcon(label === "Staged changes" ? "minus" : "plus").onClick(() => this.stageLines()));
+      if (label === "Unstaged changes") m.addItem((i) => i.setTitle("Discard selected lines").setIcon("trash-2").setWarning(true).onClick(() => this.discardLines()));
+      m.addItem((i) => i.setTitle("Select hunk").setIcon("brackets").onClick(() => this.key("a")));
     }
-    if (s.kind === "commit") m.addItem((i) => i.setTitle("Move selected lines out of the commit…").onClick(() => this.commitPatch()));
+    if (s.kind === "commit") m.addItem((i) => i.setTitle("Move selected lines out of the commit…").setIcon("scissors").onClick(() => this.commitPatch()));
     m.showAtMouseEvent(e);
   }
 
@@ -230,8 +331,8 @@ export class DiffView extends ItemView {
     const s = this.shown, settings = this.plugin.settings;
     const conflicts = this.conflict?.filter((p) => !Array.isArray(p)).length ?? 0;
     const keys: Record<string, () => unknown> = this.conflict ? {
-      j: () => { this.ci = Math.min(this.ci + 1, conflicts - 1); this.renderBody(); },
-      k: () => { this.ci = Math.max(this.ci - 1, 0); this.renderBody(); },
+      j: () => { this.ci = Math.min(this.ci + 1, conflicts - 1); this.render(); },
+      k: () => { this.ci = Math.max(this.ci - 1, 0); this.render(); },
       o: () => this.resolve("ours"), t: () => this.resolve("theirs"), b: () => this.resolve("both"),
       u: () => { const text = this.undo.pop(); if (text !== undefined) this.act(() => writeFileSync(join(s.root, s.path), text)); },
     } : {
@@ -241,13 +342,13 @@ export class DiffView extends ItemView {
       // The cursor's hunk.
       a: () => {
         const l = this.lines[this.cur]; if (!l) return;
-        const same = this.lines.map((x, n) => [x, n] as const).filter(([x]) => x.hunk === l.hunk && x.src === l.src).map(([, n]) => n);
+        const same = this.lines.map((x, n) => [x, n] as const).filter(([x]) => x.row.hunk === l.row.hunk && x.row.src === l.row.src).map(([, n]) => n);
         this.anchor = same[0]; this.cur = same[same.length - 1]; this.paint();
       },
       space: () => s?.kind === "commit" ? this.commitPatch() : s?.kind === "file" && this.stageLines(),
       d: () => s?.kind === "file" && this.discardLines(),
-      s: () => { settings.split = !settings.split; void this.plugin.saveSettings(); this.load(); },
-      f: () => { settings.wholeFile = !settings.wholeFile; void this.plugin.saveSettings(); this.shown = null; this.load(); },
+      s: () => { settings.split = !settings.split; void this.plugin.saveSettings(); this.render(); },
+      f: () => { settings.wholeFile = !settings.wholeFile; this.gaps = new Set(); void this.plugin.saveSettings(); this.load(); },
     };
     keys.down = keys.j; keys.up = keys.k;
     keys.esc = () => { void this.plugin.openPanel(); };
@@ -257,13 +358,11 @@ export class DiffView extends ItemView {
     return true;
   }
 
-  renderBody() { this.render(null); }
-
   // A patch of the selected lines and the section they're in.
   patch(reverse: boolean) {
     const sel = this.selected();
     if (!sel.length) throw new Error("No changed line selected (click one; shift-click or v selects a range, a a hunk)");
-    const src = this.texts[sel[0].src], raws = new Set(sel.map((l) => l.row.raw));
+    const src = this.texts[sel[0].row.src], raws = new Set(sel.map((l) => l.row.raw));
     return { text: partialPatch(src.text, (i) => raws.has(i), reverse), label: src.label, count: sel.length };
   }
 
@@ -273,7 +372,7 @@ export class DiffView extends ItemView {
   stageLines() {
     const s = this.shown;
     this.act(async () => {
-      const staged = this.texts[this.lines[this.cur]?.src]?.label === "Staged changes";
+      const staged = this.texts[this.lines[this.cur]?.row.src]?.label === "Staged changes";
       if (!staged && s.untracked) {
         // Git can only take part of a file it knows: mark it intended, then lines can be picked.
         await git(s.root, ["add", "--intent-to-add", "--", s.path], { write: true });
@@ -287,7 +386,7 @@ export class DiffView extends ItemView {
   discardLines() {
     const s = this.shown;
     this.act(async () => {
-      if (this.texts[this.lines[this.cur]?.src]?.label !== "Unstaged changes" || s.untracked) throw new Error("Only unstaged lines of a tracked file can be discarded here (d in the panel discards whole files)");
+      if (this.texts[this.lines[this.cur]?.row.src]?.label !== "Unstaged changes" || s.untracked) throw new Error("Only unstaged lines of a tracked file can be discarded here (d in the panel discards whole files)");
       const p = this.patch(true);
       if (!await ask(this.app, `Discard ${p.count} line${p.count > 1 ? "s" : ""}?`, [{ key: "enter", label: "Discard", value: true, danger: true }], s.path)) return;
       await this.apply(p.text, ["-R"]);

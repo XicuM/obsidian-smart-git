@@ -47,7 +47,7 @@ export class GitView extends ItemView {
   filterView: string = null; filterText = ""; diffBase: string = null;
   busy: string = null; acts = 0; note: string = null; error: string = null; loading = false; again = false;
   subject: HTMLInputElement; body: HTMLTextAreaElement; listEls: Record<string, HTMLElement> = {}; rowEls: Record<string, HTMLElement[]> = {};
-  headerEl: HTMLElement; noteEl: HTMLElement; sectionsEl: HTMLElement;
+  headerEl: HTMLElement; navEl: HTMLElement; noteEl: HTMLElement; sectionsEl: HTMLElement; hintsEl: HTMLElement; writing: () => void;
 
   constructor(leaf: WorkspaceLeaf, public plugin: SmartGit) { super(leaf); }
   getViewType() { return VIEW_GIT; }
@@ -63,19 +63,27 @@ export class GitView extends ItemView {
     const el = this.contentEl;
     el.empty(); el.addClass("smart-git");
     el.tabIndex = -1;
+    this.navEl = el.createDiv("nav-header");
     this.headerEl = el.createDiv("smart-git-header");
+    // The commit box: a subject line, and a description while writing.
     const box = el.createDiv("smart-git-commit");
-    this.subject = box.createEl("input", { type: "text", placeholder: "Commit message" });
-    this.body = box.createEl("textarea", { placeholder: "Description" });
-    this.body.rows = 2;
-    const commitBtn = box.createEl("button", { text: "Commit", cls: "mod-cta" });
-    commitBtn.onclick = () => this.act("Committing…", () => this.commit());
+    const line = box.createDiv("smart-git-commit-line");
+    this.subject = line.createEl("input", { type: "text", placeholder: "Commit message" });
+    const ok = line.createDiv({ cls: "clickable-icon", attr: { "aria-label": "Commit (enter)" } });
+    setIcon(ok, "check");
+    ok.onclick = () => this.act("Committing…", () => this.commit());
+    this.body = box.createEl("textarea", { placeholder: "Description (ctrl-enter commits)" });
+    this.body.rows = 3;
+    const writing = () => box.toggleClass("is-writing", box.contains(document.activeElement) || Boolean(this.subject.value || this.body.value));
+    box.addEventListener("focusin", writing); box.addEventListener("focusout", () => window.setTimeout(writing, 0)); this.subject.addEventListener("input", writing);
+    this.writing = writing;
     for (const f of [this.subject, this.body] as HTMLElement[]) f.addEventListener("keydown", (e: KeyboardEvent) => {
       if (e.key === "Enter" && (e.ctrlKey || e.metaKey || f === this.subject)) { e.preventDefault(); this.act("Committing…", () => this.commit()); }
       else if (e.key === "Escape") { e.preventDefault(); el.focus(); }
     });
     this.noteEl = el.createDiv("smart-git-note");
     this.sectionsEl = el.createDiv("smart-git-sections");
+    this.hintsEl = el.createDiv("smart-git-hints");
     this.registerDomEvent(el, "keydown", (e) => {
       const t = e.target as HTMLElement;
       if (t.tagName === "INPUT" || t.tagName === "TEXTAREA") return;
@@ -311,7 +319,7 @@ export class GitView extends ItemView {
       await this.w(["add", "-A"]);
     }
     await this.w(["commit", "-m", subject, ...(body ? ["-m", body] : []), ...(noVerify ? ["--no-verify"] : [])], 120000);
-    this.subject.value = ""; this.body.value = ""; this.contentEl.focus();
+    this.subject.value = ""; this.body.value = ""; this.contentEl.focus(); this.writing();
   }
 
   // The file in Obsidian, when it's inside the vault.
@@ -796,8 +804,9 @@ export class GitView extends ItemView {
       esc: () => { if (this.filterView) this.stopFilter(); else if (this.stack.length > 1) this.go(this.stack.slice(0, -1)); },
     };
     const own = panelKeys[view] ?? {};
-    // A list's own key wins over the global one (g in commits resets, elsewhere goes to the top).
-    return { ...global, ...own };
+    // A list's own key wins over the global one (g in commits resets, elsewhere goes to the top);
+    // its keys come first, so menus and hints stop at "|g".
+    return { ...own, ...Object.fromEntries(Object.entries(global).filter(([k]) => !(k in own))) };
   }
 
   // The panel's own commands, whatever list has the keyboard (the header's buttons, the command palette).
@@ -861,6 +870,8 @@ export class GitView extends ItemView {
   }
 
   // --- Drawing ---
+  // Built from Obsidian's own pieces (the file explorer's nav header, tree items and flair),
+  // so the theme styles them.
   render() {
     if (!this.headerEl) return;
     this.renderHeader();
@@ -868,84 +879,114 @@ export class GitView extends ItemView {
     const el = this.sectionsEl;
     el.empty(); this.listEls = {}; this.rowEls = {};
     if (!this.repo) {
-      const p = el.createDiv("smart-git-empty");
-      p.createEl("p", { text: this.error ?? "No repository" });
+      const p = el.createDiv("pane-empty");
+      p.createDiv({ text: this.error ?? "No repository" });
       const b = p.createEl("button", { text: "Initialize a repository here" });
       b.onclick = () => this.act("Initializing…", async () => { await git(this.plugin.basePath, ["init"], { write: true }); await this.locate(); });
       return;
     }
-    for (const p of PANELS) this.renderSection(p);
+    PANELS.forEach((p, n) => this.renderSection(p, n));
     this.paintSelection();
   }
 
   renderHeader() {
+    const nav = this.navEl;
+    nav.empty();
+    const buttons = nav.createDiv("nav-buttons-container");
+    const tool = (icon: string, label: string, run: () => void, active = false) => {
+      const b = buttons.createDiv({ cls: "clickable-icon nav-action-button" + (active ? " is-active" : ""), attr: { "aria-label": label } });
+      setIcon(b, icon); b.onclick = run;
+    };
+    tool("download", "Fetch", () => this.run("fetch"));
+    tool("arrow-down-to-line", "Pull (p)", () => this.run("pull"));
+    tool("arrow-up-from-line", "Push (shift-p)", () => this.run("push"));
+    tool("list-tree", "Show files as a tree (`)", () => this.key("`"), this.plugin.settings.tree);
+    tool("refresh-cw", "Refresh (shift-r)", () => this.run("refresh"));
+
     const h = this.headerEl;
     h.empty();
     const crumbs = h.createDiv("smart-git-crumbs");
     this.stack.forEach((root, n) => {
-      if (n) crumbs.createSpan({ text: "›", cls: "smart-git-dim" });
+      if (n) crumbs.createSpan({ text: "/", cls: "smart-git-faint" });
       const name = n ? relative(this.stack[n - 1], root) : root.split(/[\\/]/).pop();
       const c = crumbs.createSpan({ text: name, cls: "smart-git-crumb" + (n === this.stack.length - 1 ? " is-current" : "") });
-      if (n < this.stack.length - 1) { c.onclick = () => this.go(this.stack.slice(0, n + 1)); c.title = "Back to this repository"; }
+      if (n < this.stack.length - 1) { c.onclick = () => this.go(this.stack.slice(0, n + 1)); c.setAttr("aria-label", "Back to this repository (esc)"); }
     });
-    const row = h.createDiv("smart-git-status");
-    const hd = this.head;
-    row.createSpan({ text: hd.branch === "(detached)" ? `detached at ${hd.oid.slice(0, 7)}` : hd.branch || "…", cls: "smart-git-branch" });
-    if (hd.ahead) row.createSpan({ text: `↑${hd.ahead}`, cls: "smart-git-ahead" });
-    if (hd.behind) row.createSpan({ text: `↓${hd.behind}`, cls: "smart-git-behind" });
+    const hd = this.head, branch = h.createDiv("smart-git-branch");
     const op = this.ops.find((o) => o !== "BISECT_LOG");
-    if (op) { const o = row.createSpan({ text: OPS[op], cls: "smart-git-op" }); o.onclick = () => this.act("…", () => this.opMenu(op)); o.title = "Continue, skip or abort (m)"; }
-    const tools = row.createDiv("smart-git-tools");
-    const tool = (icon: string, label: string, name: string) => {
-      const b = tools.createDiv({ cls: "clickable-icon", attr: { "aria-label": label } });
-      setIcon(b, icon); b.onclick = () => this.run(name);
-    };
-    tool("download", "Fetch", "fetch"); tool("arrow-down", "Pull (p)", "pull"); tool("arrow-up", "Push (shift-p)", "push"); tool("refresh-cw", "Refresh (shift-r)", "refresh");
+    if (op) { const o = branch.createSpan({ text: OPS[op], cls: "smart-git-op" }); o.onclick = () => this.act("…", () => this.opMenu(op)); o.setAttr("aria-label", "Continue, skip or abort (m)"); }
+    setIcon(branch.createSpan("smart-git-branch-icon"), "git-branch");
+    branch.createSpan({ text: hd.branch === "(detached)" ? hd.oid.slice(0, 7) : hd.branch || "…" });
+    if (hd.ahead) branch.createSpan({ text: `↑${hd.ahead}`, cls: "smart-git-ahead" });
+    if (hd.behind) branch.createSpan({ text: `↓${hd.behind}`, cls: "smart-git-behind" });
   }
 
   paintNote() {
     if (!this.noteEl) return;
-    this.noteEl.empty();
     const text = this.busy && this.busy !== "…" ? this.busy : this.note ?? (this.error && this.repo ? this.error : null);
     this.noteEl.toggleClass("is-error", Boolean(!this.busy && (this.note || this.error)));
     this.noteEl.toggle(Boolean(text));
-    if (text) this.noteEl.setText(text);
-    if (text && !this.busy) this.noteEl.onclick = () => { this.note = null; this.paintNote(); };
+    this.noteEl.setText(text ?? "");
+    this.noteEl.onclick = () => { this.note = null; this.paintNote(); };
+    this.paintHints();
   }
 
-  renderSection(p: (typeof PANELS)[number]) {
-    const folded = this.plugin.settings.folded.includes(p.id);
-    const sec = this.sectionsEl.createDiv("smart-git-section" + (folded ? " is-folded" : "") + (p.id === this.panel ? " is-active" : ""));
-    const head = sec.createDiv("smart-git-section-head");
-    const fold = head.createDiv("smart-git-fold");
-    setIcon(fold, folded ? "chevron-right" : "chevron-down");
-    fold.onclick = () => {
-      const f = this.plugin.settings.folded;
-      if (f.includes(p.id)) f.remove(p.id); else f.push(p.id);
-      void this.plugin.saveSettings(); this.render();
+  // The keys of the selected row's list, shortest first, as herdr's Smart Git shows them.
+  paintHints() {
+    if (!this.hintsEl) return;
+    const stop = new Set(["into", "the", "to", "from", "with", "on", "as", "a", "by", "in", "of"]);
+    const short = (label: string) => {
+      const words = label.replace(/\(.*?\)|…/g, "").trim().toLowerCase().split(/\s+/);
+      let out = words[0];
+      for (const w of words.slice(1)) { if (stop.has(w) || out.length + w.length > 12) break; out += " " + w; }
+      return out;
     };
+    const hints: string[] = [];
+    for (const [k, a] of Object.entries(this.actions())) {
+      if (k === "|g") break;
+      if (Array.isArray(a) && hints.length < 6) hints.push(`${k} ${short(a[0])}`);
+    }
+    this.hintsEl.setText([...hints, "? all"].join(" · "));
+  }
+
+  renderSection(p: (typeof PANELS)[number], index: number) {
+    const folded = this.plugin.settings.folded.includes(p.id);
+    const sec = this.sectionsEl.createDiv("smart-git-section" + (folded ? " is-folded" : ""));
+    const head = sec.createDiv("smart-git-section-head");
     for (const [id, label] of p.tabs) {
-      const t = head.createSpan({ text: label + this.count(id), cls: "smart-git-tab" + (this.tabs[p.id] === id || (!this.tabs[p.id] && id === p.id) ? " is-active" : "") });
-      t.onclick = () => this.setTab(p.id, id);
+      const on = (this.tabs[p.id] ?? p.id) === id;
+      const t = head.createSpan({ text: label, cls: "smart-git-tab" + (on ? " is-active" : "") });
+      if (on && this.count(id) !== null) head.createSpan({ text: String(this.count(id)), cls: "smart-git-faint" });
+      t.onclick = (e) => { e.stopPropagation(); this.setTab(p.id, id); };
     }
     const view = this.viewOf(p.id);
     if (view === "remote-branches") {
       const back = head.createSpan({ text: `‹ ${this.inRemote}`, cls: "smart-git-crumb" });
-      back.onclick = () => { this.inRemote = null; this.render(); this.select("branches", 0); };
+      back.onclick = (e) => { e.stopPropagation(); this.inRemote = null; this.render(); this.select("branches", 0); };
     }
+    head.createSpan({ text: String(index + 1), cls: "smart-git-faint smart-git-section-key" });
+    const fold = head.createDiv("collapse-icon" + (folded ? " is-collapsed" : ""));
+    setIcon(fold, "right-triangle");
+    head.onclick = () => {
+      const f = this.plugin.settings.folded;
+      if (f.includes(p.id)) f.remove(p.id); else f.push(p.id);
+      void this.plugin.saveSettings(); this.render();
+    };
     if (folded) return;
     if (this.filterView === view) {
-      const f = sec.createEl("input", { type: "text", cls: "smart-git-filter", placeholder: "Filter", value: this.filterText });
+      const f = sec.createDiv("search-input-container").createEl("input", { type: "search", placeholder: "Filter…", value: this.filterText });
+      f.addClass("smart-git-filter");
       f.oninput = () => { this.filterText = f.value; this.sel[view] = 0; this.renderList(list, view, p.id); this.paintSelection(); };
       f.onkeydown = (e) => { if (e.key === "Escape") { e.preventDefault(); this.stopFilter(); } else if (e.key === "Enter") { e.preventDefault(); this.contentEl.focus(); } };
     }
-    const list = sec.createDiv("smart-git-list smart-git-list-" + p.id);
+    const list = sec.createDiv("smart-git-list");
     this.renderList(list, view, p.id);
   }
 
+  // The number beside a list's name (lazygit's counts); null for none.
   count(view: string) {
-    const n = view === "files" ? this.files.length : view === "submodules" ? this.submodules.length : view === "stash" ? this.stash.length : 0;
-    return n ? ` ${n}` : "";
+    const n: Record<string, number> = { files: this.files.length, submodules: this.submodules.length, branches: this.branches.length, commits: this.commits.length, stash: this.stash.length, tags: this.tags.length, remotes: this.remotes.length };
+    return n[view] ?? null;
   }
 
   renderList(list: HTMLElement, view: string, panel: string) {
@@ -953,11 +994,12 @@ export class GitView extends ItemView {
     this.listEls[panel] = list;
     const rows = this.rows(view), els: HTMLElement[] = [];
     this.rowEls[panel] = els;
-    if (!rows.length) list.createDiv({ cls: "smart-git-empty-row", text: view === "files" ? "No changes" : "None" });
+    list.setCssProps({ "--smart-git-rows": String(Math.min(Math.max(rows.length, 1), 3)) });
+    if (!rows.length) list.createDiv({ cls: "smart-git-empty", text: { files: "No changes", submodules: "No submodules", stash: "No stashes", commits: "No commits", tags: "No tags", remotes: "No remotes" }[view] ?? "None" });
     rows.forEach((r, n) => {
-      const el = list.createDiv("smart-git-row");
+      const el = list.createDiv("tree-item-self is-clickable smart-git-row");
       this.drawRow(el, r);
-      el.onclick = () => this.select(panel, n, true);
+      el.onclick = () => { this.contentEl.focus(); this.select(panel, n, true); };
       el.ondblclick = () => { this.select(panel, n); this.key("enter"); };
       el.oncontextmenu = (e) => { e.preventDefault(); this.select(panel, n); this.menu(e, view, r); };
       els.push(el);
@@ -965,59 +1007,59 @@ export class GitView extends ItemView {
   }
 
   drawRow(el: HTMLElement, r: RowData) {
-    const pad = (d: number) => el.createSpan({ cls: "smart-git-indent" }).setCssProps({ "--depth": String(d) });
-    const dim = (text: string) => el.createSpan({ text, cls: "smart-git-dim" });
+    const lead = (text: string, cls: string) => el.createSpan({ text, cls: "smart-git-lead " + cls });
+    const inner = (text: string, cls = "") => el.createDiv({ cls: "tree-item-inner " + cls }).createSpan({ text, cls: "tree-item-inner-text" });
+    const flair = (text: string, cls = "") => { if (text) el.createDiv("tree-item-flair-outer").createSpan({ text, cls: "tree-item-flair " + cls }); };
+    if (r.depth) el.setCssProps({ "--smart-git-depth": String(r.depth) });
     if (r.dir) {
-      pad(r.depth);
-      const c = el.createSpan("smart-git-chevron"); setIcon(c, this.collapsed.has(r.dir) ? "chevron-right" : "chevron-down");
-      el.createSpan({ text: r.name, cls: "smart-git-name smart-git-folder" });
+      el.addClass("mod-collapsible");
+      setIcon(el.createDiv("tree-item-icon collapse-icon" + (this.collapsed.has(r.dir) ? " is-collapsed" : "")), "right-triangle");
+      inner(r.name, "smart-git-folder");
       const staged = r.files.every((f) => f.staged && !f.unstaged), some = r.files.some((f) => f.staged);
-      el.createSpan({ text: staged ? "●" : some ? "◐" : "○", cls: "smart-git-mark" + (staged ? " is-staged" : "") });
+      flair(staged ? "staged" : some ? "partly staged" : "", "smart-git-staged");
     } else if (r.file) {
       const f = r.file;
-      pad(r.depth);
-      el.createSpan({ text: f.untracked ? "??" : `${f.x}${f.y}`.replace(/\./g, " "), cls: "smart-git-code" + (f.conflict ? " is-conflict" : f.staged && !f.unstaged ? " is-staged" : "") });
-      el.createSpan({ text: r.name, cls: "smart-git-name" + (f.conflict ? " is-conflict" : "") });
-      if (f.sub) dim("submodule");
-      if (f.from) dim(`← ${f.from}`);
+      lead(f.untracked ? "U" : f.conflict ? "!" : (f.unstaged ? f.y : f.x).replace(".", " "), f.conflict ? "is-conflict" : f.untracked ? "is-new" : f.staged && !f.unstaged ? "is-staged" : "is-changed");
+      inner(r.name, f.conflict ? "is-conflict" : "");
+      flair(f.sub ? "submodule" : f.from ? `← ${f.from}` : f.staged && f.unstaged ? "partly staged" : f.staged ? "staged" : "", f.staged ? "smart-git-staged" : "");
     } else if (r.sub) {
-      el.createSpan({ text: r.sub.state === "-" ? "○" : r.sub.state === "+" ? "◐" : r.sub.state === "U" ? "!" : "●", cls: "smart-git-mark" });
-      pad(r.sub.depth);
-      el.createSpan({ text: r.sub.name, cls: "smart-git-name" });
-      dim(r.sub.state === "-" ? "not checked out" : r.sub.describe || r.sub.hash.slice(0, 7));
+      lead(r.sub.state === "-" ? "○" : r.sub.state === "+" ? "◐" : r.sub.state === "U" ? "!" : "●", r.sub.state === " " ? "is-staged" : "is-changed");
+      inner(r.sub.name);
+      flair(r.sub.state === "-" ? "not checked out" : r.sub.describe || r.sub.hash.slice(0, 7));
     } else if (r.branch) {
-      el.createSpan({ text: r.branch.current ? "*" : " ", cls: "smart-git-mark" });
-      el.createSpan({ text: r.branch.name, cls: "smart-git-name" + (r.branch.current ? " is-head" : "") });
-      if (r.branch.track) el.createSpan({ text: r.branch.track.replace("ahead ", "↑").replace("behind ", "↓").replace(", ", " "), cls: "smart-git-ahead" });
-      dim(r.branch.when);
+      lead(r.branch.current ? "*" : "", "is-head");
+      inner(r.branch.name, r.branch.current ? "is-head" : "");
+      flair([r.branch.track.replace("ahead ", "↑").replace("behind ", "↓").replace(", ", " "), r.branch.when.replace(/ ago$/, "")].filter(Boolean).join("  "));
     } else if (r.remote) {
-      el.createSpan({ text: r.remote.name, cls: "smart-git-name" }); dim(r.remote.url);
-    } else if (r.rbranch || r.tag) {
-      const x = r.rbranch ?? r.tag;
-      el.createSpan({ text: r.rbranch ? x.name.slice(this.inRemote.length + 1) : x.name, cls: "smart-git-name" }); dim(r.tag ? x.subject : x.when);
+      inner(r.remote.name); flair(r.remote.url);
+    } else if (r.rbranch) {
+      inner(r.rbranch.name.slice(this.inRemote.length + 1)); flair(r.rbranch.when.replace(/ ago$/, ""));
+    } else if (r.tag) {
+      inner(r.tag.name); flair(r.tag.subject);
     } else if (r.todo) {
-      el.createSpan({ text: r.todo.action, cls: "smart-git-todo" });
-      el.createSpan({ text: r.todo.rest.replace(/^([0-9a-f]{7})[0-9a-f]*/, "$1"), cls: "smart-git-name" });
+      lead(r.todo.action, "smart-git-todo");
+      inner(r.todo.rest.replace(/^([0-9a-f]{7})[0-9a-f]*/, "$1"));
     } else if (r.commit) {
-      el.createSpan({ text: r.commit.short, cls: "smart-git-hash" + (r.ahead ? " is-ahead" : "") + (this.copied.includes(r.id) ? " is-copied" : "") });
-      for (const ref of r.commit.refs ? r.commit.refs.split(", ") : []) el.createSpan({ text: ref.replace("HEAD -> ", ""), cls: "smart-git-ref" + (ref.startsWith("HEAD") ? " is-head" : ref.startsWith("tag:") ? " is-tag" : "") });
-      el.createSpan({ text: r.commit.subject, cls: "smart-git-name" });
+      lead(r.commit.short, "smart-git-hash" + (r.ahead ? " is-ahead" : "") + (this.copied.includes(r.id) ? " is-copied" : ""));
+      inner(r.commit.subject);
+      flair(r.commit.refs.split(", ").filter((x) => x && x !== "HEAD").map((x) => x.replace("HEAD -> ", "").replace("tag: ", "")).join(" "), "smart-git-refs");
     } else if (r.reflog) {
-      el.createSpan({ text: r.reflog.short, cls: "smart-git-hash" + (this.copied.includes(r.reflog.hash) ? " is-copied" : "") });
-      el.createSpan({ text: r.reflog.subject, cls: "smart-git-name" });
+      lead(r.reflog.short, "smart-git-hash" + (this.copied.includes(r.reflog.hash) ? " is-copied" : ""));
+      inner(r.reflog.subject); flair(r.reflog.when.replace(/ ago$/, ""));
     } else if (r.stash) {
-      el.createSpan({ text: r.stash.ref.replace(/^stash@\{(\d+)\}$/, "$1"), cls: "smart-git-hash" });
-      el.createSpan({ text: r.stash.subject, cls: "smart-git-name" }); dim(r.stash.when);
+      lead(r.stash.ref.replace(/^stash@\{(\d+)\}$/, "$1"), "smart-git-hash");
+      inner(r.stash.subject.replace(/^On [^:]+: /, "")); flair(r.stash.when.replace(/ ago$/, ""));
     }
-    el.title = r.text;
   }
 
+  // The selected row of the list that has the keyboard, as Obsidian marks the open file.
   paintSelection() {
     for (const p of PANELS) {
-      const els = this.rowEls[p.id] ?? [], i = this.sel[this.viewOf(p.id)] ?? 0;
-      els.forEach((el, n) => el.toggleClass("is-selected", n === i));
-      if (p.id === this.panel) els[i]?.scrollIntoView({ block: "nearest" });
+      const els = this.rowEls[p.id] ?? [], i = this.sel[this.viewOf(p.id)] ?? 0, here = p.id === this.panel;
+      els.forEach((el, n) => el.toggleClass("is-active", here && n === i));
+      if (here) els[i]?.scrollIntoView({ block: "nearest" });
     }
-    this.sectionsEl.querySelectorAll(".smart-git-section").forEach((s, n) => s.toggleClass("is-active", PANELS[n]?.id === this.panel));
+    this.sectionsEl.querySelectorAll(".smart-git-section").forEach((s, n) => s.toggleClass("is-current", PANELS[n]?.id === this.panel));
+    this.paintHints();
   }
 }
