@@ -1,0 +1,341 @@
+// The diff view: what the git panel selected. A file's unstaged and staged changes (lines to
+// stage, unstage or discard), a commit (lines to move out of it), a stash, two refs compared,
+// a file's conflicts (picked one by one), or a branch's log as a graph.
+// Ported from smart-git's diff.js.
+import { ItemView, Menu, setIcon, WorkspaceLeaf } from "obsidian";
+import { readFileSync, writeFileSync } from "fs";
+import { join } from "path";
+import { git, diffRows, splitRows, logRows, parseConflicts, conflictText, partialPatch, rebaseWith, LOG_GRAPH, Row, ConflictPart, Conflict, LogRow } from "./git";
+import { ask, input } from "./ask";
+import { keyOf } from "./sidebar";
+import type SmartGit from "./main";
+import type { Spec } from "./main";
+
+export const VIEW_DIFF = "smart-git-diff";
+const LOGS = ["branch", "remote", "status"];
+const LANE = 12, ROW = 24;
+
+interface Line { row: Row; src: number; hunk: number; els: HTMLElement[] }
+
+// The git commands whose output the view shows, each under a label (null: none).
+function sources(s: Spec, whole: boolean): [string, string[]][] {
+  // a/ and b/ whatever the user's config (diff.mnemonicPrefix, diff.noprefix): rows parse paths.
+  const flags = ["--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--submodule=log", `-U${whole ? 100000 : 3}`];
+  if (s.kind === "file") {
+    const out: [string, string[]][] = [], path = ["--", s.path];
+    if (s.unstaged) out.push(["Unstaged changes", s.untracked ? ["diff", "--no-index", ...flags, "--", "/dev/null", s.path] : ["diff", ...flags, ...path]]);
+    for (const p of s.news ?? []) out.push(["Untracked files", ["diff", "--no-index", ...flags, "--", "/dev/null", p]]);
+    if (s.staged) out.push(["Staged changes", ["diff", "--cached", ...flags, ...path]]);
+    return out;
+  }
+  if (s.kind === "commit") return [[null, ["show", ...flags, "--format=%h · %an · %ar%n%n%w(0,4,4)%B", s.hash]]];
+  if (s.kind === "range") return [[null, ["diff", ...flags, s.from, s.to]]];
+  if (s.kind === "stash") return [[null, ["stash", "show", "-p", ...flags, "--include-untracked", s.ref]]];
+  // Children before parents, as the lanes need; a stash's index commit isn't history.
+  const log = ["log", "--date-order", "--no-color", "--decorate=full", `--format=${LOG_GRAPH}`, "-n", "500"];
+  if (s.kind === "branch") return [[null, [...log, s.name, "--"]]];
+  if (s.kind === "remote") return [[null, [...log, `--remotes=${s.name}`]]];
+  return [[null, [...log, "--exclude=refs/stash", "--all"]]];
+}
+
+export class DiffView extends ItemView {
+  shown: Spec = null; texts: { label: string; text: string }[] = []; lines: Line[] = []; cur = 0; anchor: number = null;
+  conflict: ConflictPart[] = null; ci = 0; undo: string[] = []; back: Spec = null;
+  error: string = null; failed: string = null; gen = 0; bodyEl: HTMLElement; barEl: HTMLElement;
+
+  constructor(leaf: WorkspaceLeaf, public plugin: SmartGit) { super(leaf); }
+  getViewType() { return VIEW_DIFF; }
+  getDisplayText() { return this.shown?.title ?? "Git diff"; }
+  getIcon() { return "file-diff"; }
+
+  async onOpen() {
+    const el = this.contentEl;
+    el.empty(); el.addClass("smart-git-diff"); el.tabIndex = -1;
+    this.barEl = el.createDiv("smart-git-bar");
+    this.bodyEl = el.createDiv("smart-git-diff-body");
+    this.registerDomEvent(el, "keydown", (e) => { if (this.key(keyOf(e))) { e.preventDefault(); e.stopPropagation(); } });
+    this.load();
+  }
+
+  get s() { return this.plugin.spec; }
+
+  load() {
+    const s = this.s;
+    if (!this.bodyEl) return;
+    if (!s) { this.bodyEl.empty(); this.bodyEl.createDiv({ cls: "smart-git-empty", text: "Select something in the git panel." }); return; }
+    const gen = ++this.gen;
+    // The same thing again (changed on disk, or a line staged): keep the place.
+    const same = s.kind === this.shown?.kind && s.title === this.shown?.title;
+    void (async () => {
+      const texts: { label: string; text: string }[] = [];
+      let conflict: ConflictPart[] = null, graph: LogRow[] = null, error: string = null;
+      try {
+        if (s.kind === "conflict" && !s.whole) conflict = parseConflicts(readFileSync(join(s.root, s.path), "utf8"));
+        else if (LOGS.includes(s.kind)) graph = logRows(await git(s.root, sources(s, false)[0][1]));
+        else if (s.kind !== "conflict") for (const [label, args] of sources(s, this.plugin.settings.wholeFile)) {
+          const text = await git(s.root, args);
+          if (!label || text.trim()) texts.push({ label, text });
+        }
+      } catch (e) { error = String((e as Error).message ?? e); }
+      if (gen !== this.gen) return;
+      // An action's failure survives the reload it triggers.
+      error ??= this.failed; this.failed = null;
+      if (!same) { this.cur = 0; this.ci = 0; this.undo = []; }
+      if (s.kind !== "commit") this.back = null;
+      this.anchor = null; this.shown = s; this.texts = texts; this.conflict = conflict; this.error = error;
+      (this.leaf as WorkspaceLeaf & { updateHeader?: () => void }).updateHeader?.();
+      try { this.render(graph); } catch (e) { this.bodyEl.createDiv({ cls: "smart-git-note is-error", text: String((e as Error).stack ?? e) }); }
+    })();
+  }
+
+  // Runs a change, then has the panel reload (which reloads this).
+  act(work: () => unknown) {
+    void (async () => {
+      try { await work(); }
+      catch (e) { this.failed = String((e as Error).message ?? e); }
+      const p = this.plugin.panel;
+      if (p) { p.raw = ""; await p.refresh(); }
+      this.load();
+    })();
+  }
+
+  // --- Drawing ---
+  render(graph: LogRow[]) {
+    const s = this.shown, bar = this.barEl, body = this.bodyEl;
+    bar.empty(); body.empty(); this.lines = [];
+    if (this.back) { const b = bar.createSpan({ text: "‹ Graph", cls: "smart-git-crumb" }); b.onclick = () => { const to = this.back; this.back = null; this.plugin.show(to, false); }; }
+    bar.createSpan({ text: s.title, cls: "smart-git-title" });
+    const tool = (icon: string, label: string, on: boolean, run: () => void) => {
+      const b = bar.createDiv({ cls: "clickable-icon" + (on ? " is-active" : ""), attr: { "aria-label": label } });
+      setIcon(b, icon); b.onclick = run;
+    };
+    if (!graph && !this.conflict) {
+      tool("columns-2", "Side by side (s)", this.plugin.settings.split, () => this.key("s"));
+      tool("unfold-vertical", "Whole file (f)", this.plugin.settings.wholeFile, () => this.key("f"));
+    }
+    if (this.error) body.createDiv({ cls: "smart-git-note is-error", text: this.error });
+    if (graph) return this.renderGraph(graph);
+    if (this.conflict) return this.renderConflict();
+    if (s.kind === "conflict") { body.createDiv({ cls: "smart-git-empty", text: `${s.path} has no markers to pick from (a submodule, or one side deleted it): enter on it in the panel keeps one side.` }); return; }
+    if (!this.texts.length) { body.createDiv({ cls: "smart-git-empty", text: "No changes" }); return; }
+    let hunk = 0;
+    const split = this.plugin.settings.split;
+    this.texts.forEach((t, src) => {
+      if (t.label) body.createDiv({ cls: "smart-git-label", text: t.label });
+      const { rows, truncated } = diffRows(t.text);
+      if (truncated) body.createDiv({ cls: "smart-git-note", text: `Showing the first 20000 of ${truncated} lines.` });
+      const line = (r: Row) => { let l = this.lines.find((x) => x.row === r); if (!l) { l = { row: r, src, hunk, els: [] }; this.lines.push(l); } return l; };
+      const draw = (parent: HTMLElement, r: Row, side?: "left" | "right") => {
+        const el = parent.createDiv("smart-git-line kind-" + (r ? (r.kind === " " ? "ctx" : r.kind === "+" ? "add" : r.kind === "-" ? "del" : r.kind === "@" ? "hunk" : r.kind === "f" ? "file" : "head") : "none"));
+        if (!r) return el;
+        if (r.kind === "f") { el.setText(r.text); for (const n of r.notes ?? []) el.createSpan({ text: n, cls: "smart-git-dim" }); return el; }
+        if (r.kind === "@" || r.kind === "h") { el.setText(r.kind === "@" ? `@@ ${r.line}${r.text ? "  " + r.text : ""}` : r.text); if (r.tone) el.addClass(r.tone === "+" ? "kind-add" : "kind-del"); return el; }
+        const nums = side === "left" ? [r.old] : side === "right" ? [r.new] : [r.old, r.new];
+        for (const n of nums) el.createSpan({ text: n ? String(n) : "", cls: "smart-git-num" });
+        const text = el.createSpan("smart-git-text");
+        if (r.hl) { text.appendText(r.text.slice(0, r.hl[0])); text.createSpan({ text: r.text.slice(r.hl[0], r.hl[1]), cls: "smart-git-hl" }); text.appendText(r.text.slice(r.hl[1])); }
+        else text.setText(r.text);
+        if (r.raw !== undefined) {
+          const l = line(r); l.els.push(el);
+          el.onclick = (e) => { const n = this.lines.indexOf(l); if (e.shiftKey) { this.anchor ??= this.cur; } else this.anchor = null; this.cur = n; this.paint(); this.contentEl.focus(); };
+          el.oncontextmenu = (e) => { e.preventDefault(); const n = this.lines.indexOf(l); if (!this.selected().includes(l)) { this.cur = n; this.anchor = null; } this.paint(); this.menu(e); };
+        }
+        return el;
+      };
+      if (!split) for (const r of rows) { if (r.kind === "@") hunk++; draw(body, r); }
+      else for (const p of splitRows(rows)) {
+        if (p.kind === "@") hunk++;
+        if (p.kind !== "~" && p.kind !== " ") { draw(body, p.left); continue; }
+        const pair = body.createDiv("smart-git-pair");
+        draw(pair, p.left, "left"); draw(pair, p.right, "right");
+      }
+    });
+    this.paint();
+  }
+
+  renderGraph(rows: LogRow[]) {
+    const body = this.bodyEl;
+    for (const r of rows) {
+      const el = body.createDiv("smart-git-graph-row");
+      const w = r.lanes * LANE, svg = el.createSvg("svg", { attr: { width: w, height: ROW, viewBox: `0 0 ${w} ${ROW}` }, cls: "smart-git-lanes" });
+      const x = (lane: number) => lane * LANE + LANE / 2;
+      for (const [a, ay, b, by, color] of r.segments) {
+        const d = a === b ? `M${x(a)} ${ay * ROW}L${x(b)} ${by * ROW}` : `M${x(a)} ${ay * ROW}C${x(a)} ${(ay + by) / 2 * ROW} ${x(b)} ${(ay + by) / 2 * ROW} ${x(b)} ${by * ROW}`;
+        svg.createSvg("path", { attr: { d }, cls: `lane-${color % 6}` });
+      }
+      svg.createSvg("circle", { attr: { cx: x(r.lane), cy: ROW / 2, r: 3.5 }, cls: [`lane-${r.lane % 6}`, ...(r.refs[0]?.tone === "head" ? ["is-head"] : [])] });
+      el.createSpan({ text: r.short, cls: "smart-git-hash" });
+      for (const l of r.refs) el.createSpan({ text: l.name + (l.remotes?.length ? ` | ${l.remotes.join(" ")}` : ""), cls: `smart-git-ref is-${l.tone}` });
+      el.createSpan({ text: r.subject, cls: "smart-git-name" });
+      el.createSpan({ text: `${r.author}, ${r.when}`, cls: "smart-git-dim" });
+      el.onclick = () => { this.back = this.shown; this.plugin.show({ root: this.shown.root, kind: "commit", hash: r.hash, title: `${r.short} ${r.subject}` }, false); };
+    }
+  }
+
+  renderConflict() {
+    const body = this.bodyEl, parts = this.conflict;
+    const conflicts = parts.filter((p) => !Array.isArray(p)) as Conflict[];
+    if (!conflicts.length) body.createDiv({ cls: "smart-git-note", text: "No conflict markers left: stage the file (space in the panel) to mark it resolved." });
+    else body.createDiv({ cls: "smart-git-note", text: `${conflicts.length} conflict${conflicts.length > 1 ? "s" : ""}. j/k move between them; o, t, b keep ours, theirs or both; u undoes.` });
+    let c = 0;
+    for (const p of parts) {
+      if (Array.isArray(p)) { for (const t of p) body.createDiv({ cls: "smart-git-line kind-ctx", text: t || " " }); continue; }
+      const n = c++, box = body.createDiv("smart-git-conflict" + (n === this.ci ? " is-selected" : ""));
+      const links = box.createDiv("smart-git-conflict-links");
+      for (const [how, label] of [["ours", "Keep ours"], ["theirs", "Keep theirs"], ["both", "Keep both"], ...(p.base ? [["base", "Keep base"]] : [])]) {
+        const a = links.createEl("a", { text: label }); a.onclick = () => { this.ci = n; this.resolve(how); };
+      }
+      box.createDiv({ cls: "smart-git-line kind-head", text: p.head });
+      for (const t of p.ours) box.createDiv({ cls: "smart-git-line kind-ours", text: t || " " });
+      if (p.base) { box.createDiv({ cls: "smart-git-line kind-head", text: p.mid }); for (const t of p.base) box.createDiv({ cls: "smart-git-line kind-base", text: t || " " }); }
+      box.createDiv({ cls: "smart-git-line kind-head", text: "=======" });
+      for (const t of p.theirs) box.createDiv({ cls: "smart-git-line kind-theirs", text: t || " " });
+      box.createDiv({ cls: "smart-git-line kind-head", text: p.tail });
+    }
+    this.bodyEl.querySelectorAll(".smart-git-conflict")[this.ci]?.scrollIntoView({ block: "nearest" });
+  }
+
+  // The selected changed lines: the range from the anchor (v, shift-click) in one section, or the cursor's.
+  selected() {
+    const cur = this.lines[this.cur];
+    if (!cur) return [];
+    if (this.anchor === null) return [cur];
+    const [a, b] = [Math.min(this.anchor, this.cur), Math.max(this.anchor, this.cur)];
+    return this.lines.slice(a, b + 1).filter((l) => l.src === cur.src);
+  }
+
+  paint() {
+    const sel = new Set(this.selected());
+    this.lines.forEach((l, n) => l.els.forEach((el) => { el.toggleClass("is-selected", sel.has(l)); el.toggleClass("is-cursor", n === this.cur); }));
+    this.lines[this.cur]?.els[0]?.scrollIntoView({ block: "nearest" });
+    // What the selection can do, in the bar.
+    this.barEl.querySelector(".smart-git-hints")?.remove();
+    if (!sel.size) return;
+    const hints = this.barEl.createSpan("smart-git-hints"), label = this.texts[this.lines[this.cur].src]?.label;
+    hints.setText(this.shown.kind === "commit" ? "space: move lines out of the commit" : label === "Staged changes" ? "space: unstage lines" : label ? "space: stage lines · d: discard" : "");
+  }
+
+  menu(e: MouseEvent) {
+    const m = new Menu(), s = this.shown, label = this.texts[this.lines[this.cur]?.src]?.label;
+    if (s.kind === "file") {
+      m.addItem((i) => i.setTitle(label === "Staged changes" ? "Unstage selected lines" : "Stage selected lines").onClick(() => this.stageLines()));
+      if (label === "Unstaged changes") m.addItem((i) => i.setTitle("Discard selected lines").setWarning(true).onClick(() => this.discardLines()));
+      m.addItem((i) => i.setTitle("Select hunk").onClick(() => this.key("a")));
+    }
+    if (s.kind === "commit") m.addItem((i) => i.setTitle("Move selected lines out of the commit…").onClick(() => this.commitPatch()));
+    m.showAtMouseEvent(e);
+  }
+
+  key(k: string) {
+    const s = this.shown, settings = this.plugin.settings;
+    const conflicts = this.conflict?.filter((p) => !Array.isArray(p)).length ?? 0;
+    const keys: Record<string, () => unknown> = this.conflict ? {
+      j: () => { this.ci = Math.min(this.ci + 1, conflicts - 1); this.renderBody(); },
+      k: () => { this.ci = Math.max(this.ci - 1, 0); this.renderBody(); },
+      o: () => this.resolve("ours"), t: () => this.resolve("theirs"), b: () => this.resolve("both"),
+      u: () => { const text = this.undo.pop(); if (text !== undefined) this.act(() => writeFileSync(join(s.root, s.path), text)); },
+    } : {
+      j: () => { this.cur = Math.min(this.cur + 1, this.lines.length - 1); this.paint(); },
+      k: () => { this.cur = Math.max(this.cur - 1, 0); this.paint(); },
+      v: () => { this.anchor = this.anchor === null ? this.cur : null; this.paint(); },
+      // The cursor's hunk.
+      a: () => {
+        const l = this.lines[this.cur]; if (!l) return;
+        const same = this.lines.map((x, n) => [x, n] as const).filter(([x]) => x.hunk === l.hunk && x.src === l.src).map(([, n]) => n);
+        this.anchor = same[0]; this.cur = same[same.length - 1]; this.paint();
+      },
+      space: () => s?.kind === "commit" ? this.commitPatch() : s?.kind === "file" && this.stageLines(),
+      d: () => s?.kind === "file" && this.discardLines(),
+      s: () => { settings.split = !settings.split; void this.plugin.saveSettings(); this.load(); },
+      f: () => { settings.wholeFile = !settings.wholeFile; void this.plugin.saveSettings(); this.shown = null; this.load(); },
+    };
+    keys.down = keys.j; keys.up = keys.k;
+    keys.esc = () => { void this.plugin.openPanel(); };
+    const run = keys[k];
+    if (!run) return false;
+    run();
+    return true;
+  }
+
+  renderBody() { this.render(null); }
+
+  // A patch of the selected lines and the section they're in.
+  patch(reverse: boolean) {
+    const sel = this.selected();
+    if (!sel.length) throw new Error("No changed line selected (click one; shift-click or v selects a range, a a hunk)");
+    const src = this.texts[sel[0].src], raws = new Set(sel.map((l) => l.row.raw));
+    return { text: partialPatch(src.text, (i) => raws.has(i), reverse), label: src.label, count: sel.length };
+  }
+
+  apply(text: string, args: string[]) { return git(this.shown.root, ["apply", "--recount", ...args, "-"], { write: true, input: text }); }
+
+  // Stages the selected unstaged lines, or unstages the selected staged ones.
+  stageLines() {
+    const s = this.shown;
+    this.act(async () => {
+      const staged = this.texts[this.lines[this.cur]?.src]?.label === "Staged changes";
+      if (!staged && s.untracked) {
+        // Git can only take part of a file it knows: mark it intended, then lines can be picked.
+        await git(s.root, ["add", "--intent-to-add", "--", s.path], { write: true });
+        throw new Error("The file is tracked now: pick its lines again");
+      }
+      const p = this.patch(staged);
+      await this.apply(p.text, staged ? ["--cached", "-R"] : ["--cached"]);
+    });
+  }
+
+  discardLines() {
+    const s = this.shown;
+    this.act(async () => {
+      if (this.texts[this.lines[this.cur]?.src]?.label !== "Unstaged changes" || s.untracked) throw new Error("Only unstaged lines of a tracked file can be discarded here (d in the panel discards whole files)");
+      const p = this.patch(true);
+      if (!await ask(this.app, `Discard ${p.count} line${p.count > 1 ? "s" : ""}?`, [{ key: "enter", label: "Discard", value: true, danger: true }], s.path)) return;
+      await this.apply(p.text, ["-R"]);
+    });
+  }
+
+  // Lazygit's custom patch: the selected lines of a commit, moved out of it.
+  commitPatch() {
+    const s = this.shown;
+    this.act(async () => {
+      const p = this.patch(true), short = s.hash.slice(0, 7);
+      const r = await ask(this.app, `${p.count} line${p.count > 1 ? "s" : ""} of ${short}`, [
+        { key: "d", label: "Remove them from the commit", value: "remove", danger: true },
+        { key: "n", label: "Move them into a new commit after it", value: "new" },
+        { key: "i", label: "Move them out to the working tree (staged)", value: "index" },
+        { key: "c", label: "Copy them as a patch", value: "copy" },
+      ]);
+      if (!r) return;
+      if (r === "copy") return navigator.clipboard.writeText(this.patch(false).text);
+      let msg: { text: string } = null;
+      if (r === "new") {
+        msg = await input(this.app, "New commit", { value: `${s.title.slice(8)} (split)` });
+        if (!msg?.text.trim()) return;
+      }
+      // Stop at the commit (any work stashed), take the lines out, amend, and go on.
+      await rebaseWith(s.root, s.hash, (t) => { t[0].action = "edit"; });
+      await this.apply(p.text, ["-R", "--index"]);
+      await git(s.root, ["commit", "--amend", "--no-edit", "--allow-empty", "--no-verify"], { write: true });
+      if (msg) {
+        await this.apply(p.text, ["--index"]);
+        await git(s.root, ["commit", "--no-verify", "-m", msg.text.trim()], { write: true });
+      }
+      await git(s.root, ["rebase", "--continue"], { write: true, timeout: 120000 });
+      if (r === "index") await this.apply(p.text, ["--index"]).catch(() => this.apply(p.text, []));
+    });
+  }
+
+  // Picks a side of the selected conflict and writes the file; the last one picked stages it.
+  resolve(how: string) {
+    const s = this.shown, parts = this.conflict;
+    const conflicts = parts?.filter((p) => !Array.isArray(p)) as Conflict[] ?? [], c = conflicts[this.ci];
+    if (!c) return;
+    this.act(async () => {
+      this.undo.push(conflictText(parts));
+      parts[parts.indexOf(c)] = how === "both" ? [...c.ours, ...c.theirs] : c[how as "ours"];
+      writeFileSync(join(s.root, s.path), conflictText(parts));
+      this.ci = Math.min(this.ci, conflicts.length - 2);
+      if (conflicts.length === 1) await git(s.root, ["add", "--", s.path], { write: true });
+    });
+  }
+}

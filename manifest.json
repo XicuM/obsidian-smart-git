@@ -1,0 +1,10 @@
+{
+  "id": "smart-git",
+  "name": "Smart Git",
+  "version": "0.1.0",
+  "minAppVersion": "1.7.2",
+  "description": "A lazygit-style git panel: stage lines, rewrite history, resolve conflicts and work inside submodules.",
+  "author": "XicuM",
+  "authorUrl": "https://github.com/XicuM",
+  "isDesktopOnly": true
+}

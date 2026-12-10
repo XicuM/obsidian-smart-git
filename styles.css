@@ -1,0 +1,110 @@
+/* The git panel */
+.smart-git { display: flex; flex-direction: column; gap: 6px; padding: 6px 8px; font-size: var(--font-ui-small); outline: none; }
+.smart-git-header { display: flex; flex-direction: column; gap: 2px; }
+.smart-git-crumbs { display: flex; gap: 4px; align-items: baseline; font-weight: var(--font-semibold); overflow: hidden; white-space: nowrap; }
+.smart-git-crumb { cursor: pointer; color: var(--text-muted); }
+.smart-git-crumb:hover { color: var(--text-normal); }
+.smart-git-crumb.is-current { color: var(--text-normal); cursor: default; }
+.smart-git-status { display: flex; gap: 6px; align-items: center; min-width: 0; }
+.smart-git-branch { padding: 0 6px; border-radius: var(--radius-s); background: var(--background-modifier-hover); color: var(--text-accent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.smart-git-ahead { color: var(--color-green); white-space: nowrap; }
+.smart-git-behind { color: var(--color-orange); white-space: nowrap; }
+.smart-git-op { color: var(--color-orange); cursor: pointer; font-weight: var(--font-semibold); }
+.smart-git-tools { display: flex; margin-left: auto; }
+.smart-git-tools .clickable-icon { padding: 2px 4px; }
+
+.smart-git-commit { display: flex; flex-direction: column; gap: 4px; }
+.smart-git-commit input, .smart-git-commit textarea { width: 100%; font-size: var(--font-ui-small); }
+.smart-git-commit textarea { resize: vertical; min-height: 2.6em; }
+.smart-git-commit button { align-self: stretch; }
+
+.smart-git-note { padding: 4px 6px; border-radius: var(--radius-s); background: var(--background-modifier-hover); color: var(--text-muted); white-space: pre-wrap; cursor: default; }
+.smart-git-note.is-error { color: var(--text-error); background: rgba(var(--color-red-rgb), 0.1); }
+
+.smart-git-sections { display: flex; flex-direction: column; gap: 6px; }
+.smart-git-section { border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); overflow: hidden; }
+.smart-git-section.is-active { border-color: var(--interactive-accent); }
+.smart-git-section-head { display: flex; gap: 8px; align-items: center; padding: 2px 6px; background: var(--background-secondary); }
+.smart-git-fold { display: flex; cursor: pointer; color: var(--text-faint); }
+.smart-git-fold svg, .smart-git-chevron svg { width: 12px; height: 12px; }
+.smart-git-tab { cursor: pointer; color: var(--text-muted); white-space: nowrap; }
+.smart-git-tab.is-active { color: var(--text-normal); font-weight: var(--font-semibold); }
+.smart-git-filter { width: 100%; border-radius: 0; font-size: var(--font-ui-small); }
+.smart-git-list { overflow-y: auto; max-height: 30vh; }
+.smart-git-list-files { max-height: 40vh; }
+.smart-git-row { display: flex; gap: 6px; align-items: center; padding: 1px 6px; cursor: pointer; white-space: nowrap; }
+.smart-git-row:hover { background: var(--background-modifier-hover); }
+.smart-git-row.is-selected { background: var(--background-modifier-hover); }
+.smart-git-section.is-active .smart-git-row.is-selected { background: var(--background-modifier-active-hover); }
+.smart-git-indent { flex: none; width: calc(var(--depth, 0) * 12px); }
+.smart-git-chevron { display: flex; color: var(--text-faint); }
+.smart-git-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.smart-git-name.is-head { color: var(--text-accent); font-weight: var(--font-semibold); }
+.smart-git-name.is-conflict, .smart-git-code.is-conflict { color: var(--text-error); }
+.smart-git-folder { color: var(--text-muted); }
+.smart-git-code, .smart-git-hash, .smart-git-todo, .smart-git-mark { flex: none; font-family: var(--font-monospace); color: var(--color-orange); }
+.smart-git-code.is-staged, .smart-git-mark.is-staged { color: var(--color-green); }
+.smart-git-hash { color: var(--text-faint); }
+.smart-git-hash.is-ahead { color: var(--color-orange); }
+.smart-git-hash.is-copied { color: var(--color-cyan); text-decoration: underline; }
+.smart-git-todo { color: var(--color-purple); min-width: 3.5em; }
+.smart-git-ref { flex: none; padding: 0 4px; border-radius: var(--radius-s); background: var(--background-modifier-hover); color: var(--color-blue); font-size: var(--font-ui-smaller); }
+.smart-git-ref.is-head { color: var(--color-green); }
+.smart-git-ref.is-tag { color: var(--color-yellow); }
+.smart-git-ref.is-remote { color: var(--color-red); }
+.smart-git-dim { flex: none; color: var(--text-faint); font-size: var(--font-ui-smaller); overflow: hidden; text-overflow: ellipsis; max-width: 50%; }
+.smart-git-empty, .smart-git-empty-row { padding: 6px; color: var(--text-faint); }
+
+/* Dialogs */
+.smart-git-ask .smart-git-choice, .smart-git-help .smart-git-choice { display: flex; gap: 10px; width: 100%; justify-content: flex-start; margin-bottom: 4px; }
+.smart-git-key { min-width: 3em; font-family: var(--font-monospace); color: var(--text-accent); text-align: left; }
+.smart-git-detail { color: var(--text-muted); white-space: pre-wrap; }
+.smart-git-input { width: 100%; margin-bottom: 6px; }
+.smart-git-ask textarea.smart-git-input { min-height: 6em; }
+
+/* The diff view */
+.smart-git-diff { display: flex; flex-direction: column; padding: 0 !important; outline: none; }
+.smart-git-bar { display: flex; gap: 8px; align-items: center; padding: 4px 10px; border-bottom: 1px solid var(--background-modifier-border); font-size: var(--font-ui-small); }
+.smart-git-title { flex: 0 1 auto; min-width: 0; font-weight: var(--font-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.smart-git-hints { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-faint); white-space: nowrap; }
+.smart-git-bar .clickable-icon.is-active { color: var(--text-accent); }
+.smart-git-diff-body { flex: 1; overflow: auto; font-family: var(--font-monospace); font-size: var(--font-ui-small); line-height: 1.5; }
+.smart-git-label { padding: 4px 10px; font-family: var(--font-interface); font-weight: var(--font-semibold); background: var(--background-secondary); position: sticky; top: 0; z-index: 1; }
+.smart-git-line { display: flex; white-space: pre; min-height: 1.5em; padding-right: 10px; }
+.smart-git-pair { display: grid; grid-template-columns: 1fr 1fr; }
+.smart-git-pair .smart-git-line { overflow: hidden; }
+.smart-git-num { flex: none; width: 3.5em; padding-right: 6px; text-align: right; color: var(--text-faint); user-select: none; }
+.smart-git-text { flex: 1; }
+.smart-git-line.kind-add { background: rgba(var(--color-green-rgb), 0.12); }
+.smart-git-line.kind-del { background: rgba(var(--color-red-rgb), 0.12); }
+.smart-git-line.kind-add .smart-git-hl { background: rgba(var(--color-green-rgb), 0.35); }
+.smart-git-line.kind-del .smart-git-hl { background: rgba(var(--color-red-rgb), 0.35); }
+.smart-git-line.kind-none { background: var(--background-secondary-alt); }
+.smart-git-line.kind-hunk { color: var(--text-faint); padding-left: 10px; margin-top: 4px; }
+.smart-git-line.kind-file { font-family: var(--font-interface); font-weight: var(--font-semibold); padding: 6px 10px 2px; gap: 8px; }
+.smart-git-line.kind-head { color: var(--text-muted); padding-left: 10px; }
+.smart-git-line.kind-add, .smart-git-line.kind-del { cursor: pointer; }
+.smart-git-line.is-selected { box-shadow: inset 3px 0 0 var(--interactive-accent); filter: brightness(1.15); }
+.smart-git-line.is-cursor { outline: 1px solid var(--interactive-accent); outline-offset: -1px; }
+.smart-git-line.kind-ours { background: rgba(var(--color-green-rgb), 0.12); padding-left: 10px; }
+.smart-git-line.kind-theirs { background: rgba(var(--color-blue-rgb), 0.12); padding-left: 10px; }
+.smart-git-line.kind-base { background: rgba(var(--color-yellow-rgb), 0.1); padding-left: 10px; }
+.smart-git-line.kind-ctx { padding-left: 10px; }
+.smart-git-conflict { margin: 4px 0; border-left: 3px solid var(--background-modifier-border); }
+.smart-git-conflict.is-selected { border-left-color: var(--interactive-accent); }
+.smart-git-conflict-links { display: flex; gap: 12px; padding: 2px 10px; font-family: var(--font-interface); }
+.smart-git-conflict-links a { cursor: pointer; }
+
+/* The log graph */
+.smart-git-graph-row { display: flex; gap: 6px; align-items: center; height: 24px; padding-right: 10px; white-space: nowrap; cursor: pointer; font-family: var(--font-interface); }
+.smart-git-graph-row:hover { background: var(--background-modifier-hover); }
+.smart-git-lanes { flex: none; margin-left: 6px; }
+.smart-git-lanes path { fill: none; stroke-width: 2; }
+.smart-git-lanes circle { stroke: var(--background-primary); stroke-width: 1.5; }
+.smart-git-lanes circle.is-head { stroke: var(--text-normal); }
+.smart-git-lanes .lane-0 { stroke: var(--color-blue); } .smart-git-lanes circle.lane-0 { fill: var(--color-blue); }
+.smart-git-lanes .lane-1 { stroke: var(--color-green); } .smart-git-lanes circle.lane-1 { fill: var(--color-green); }
+.smart-git-lanes .lane-2 { stroke: var(--color-orange); } .smart-git-lanes circle.lane-2 { fill: var(--color-orange); }
+.smart-git-lanes .lane-3 { stroke: var(--color-purple); } .smart-git-lanes circle.lane-3 { fill: var(--color-purple); }
+.smart-git-lanes .lane-4 { stroke: var(--color-cyan); } .smart-git-lanes circle.lane-4 { fill: var(--color-cyan); }
+.smart-git-lanes .lane-5 { stroke: var(--color-pink); } .smart-git-lanes circle.lane-5 { fill: var(--color-pink); }
