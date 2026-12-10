@@ -4,14 +4,15 @@
 
 /* The git panel */
 .smart-git { display: flex; flex-direction: column; padding: 0 !important; outline: none; overflow: hidden; }
-.smart-git .nav-header { flex: none; }
-.smart-git-header { flex: none; display: flex; align-items: baseline; gap: var(--size-4-2); padding: 0 var(--size-4-3) var(--size-4-2); }
+.smart-git-header { flex: none; display: flex; align-items: center; gap: var(--size-4-2); padding: var(--size-4-3) var(--size-4-3) var(--size-4-2); }
 .smart-git-crumbs { flex: 1 1 auto; min-width: 0; display: flex; gap: var(--size-2-2); overflow: hidden; white-space: nowrap; font-weight: var(--font-semibold); }
 .smart-git-crumb { cursor: var(--cursor); color: var(--text-muted); }
 .smart-git-crumb:hover { color: var(--text-normal); }
 .smart-git-crumb.is-current { color: var(--text-normal); cursor: default; }
 .smart-git-branch { flex: none; display: flex; align-items: center; gap: var(--size-2-2); color: var(--text-muted); font-size: var(--font-ui-small); white-space: nowrap; }
 .smart-git-branch-icon { display: flex; --icon-size: var(--icon-xs); }
+.smart-git-chip { display: flex; align-items: center; gap: var(--size-2-1); padding: var(--size-2-1) var(--size-2-2); border-radius: var(--radius-s); cursor: var(--cursor); }
+.smart-git-chip:hover { background-color: var(--background-modifier-hover); color: var(--text-normal); }
 .smart-git-op { color: var(--text-warning); cursor: var(--cursor); }
 .smart-git-ahead { color: var(--color-green); }
 .smart-git-behind { color: var(--color-red); }
@@ -27,19 +28,20 @@
 .smart-git-note { flex: none; margin: 0 var(--size-4-3) var(--size-4-2); padding: var(--size-2-2) var(--size-4-2); border-radius: var(--radius-s); background: var(--background-modifier-hover); color: var(--text-muted); font-size: var(--font-ui-small); white-space: pre-wrap; }
 .smart-git-note.is-error { color: var(--text-error); background: rgba(var(--background-modifier-error-rgb), 0.15); }
 
-/* Sections share the height: a long list shrinks first, each keeps a few rows. */
+/* Sections: short ones keep their height, long ones share what is left (each at least a few rows). */
 .smart-git-sections { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
-.smart-git-section { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; border-top: 1px solid var(--background-modifier-border); padding: var(--size-2-2) var(--size-4-2); }
-.smart-git-section.is-folded { flex: none; }
+.smart-git-section { flex: none; display: flex; flex-direction: column; border-top: 1px solid var(--background-modifier-border); padding: var(--size-2-2) var(--size-4-2); }
+.smart-git-section.is-long:not(.is-folded) { flex: 0 1 auto; min-height: 9em; }
 .smart-git-section-head { flex: none; display: flex; align-items: center; gap: var(--size-4-2); padding: var(--size-2-2) var(--size-2-3); font-size: var(--font-ui-smaller); color: var(--text-faint); cursor: var(--cursor); }
 .smart-git-tab { color: var(--text-faint); }
 .smart-git-tab:hover { color: var(--text-muted); }
 .smart-git-tab.is-active { color: var(--text-muted); font-weight: var(--font-medium); }
 .smart-git-section.is-current .smart-git-tab.is-active { color: var(--text-normal); }
-.smart-git-section-key { margin-inline-start: auto; }
+.smart-git-section-end { margin-inline-start: auto; display: flex; align-items: center; gap: var(--size-2-3); }
+.smart-git-section-end .clickable-icon { padding: var(--size-2-1); --icon-size: var(--icon-xs); }
 .smart-git-section-head .collapse-icon { color: var(--text-faint); }
 .smart-git-filter { width: 100%; }
-.smart-git-list { min-height: min(calc(var(--smart-git-rows, 1) * 1.9em), 100%); overflow-y: auto; }
+.smart-git-list { min-height: 0; overflow-y: auto; }
 .smart-git-empty { padding: var(--size-2-2) var(--size-2-3); font-size: var(--font-ui-small); color: var(--text-faint); }
 
 /* Rows: Obsidian's tree items, one line each. */

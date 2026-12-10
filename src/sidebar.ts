@@ -47,7 +47,7 @@ export class GitView extends ItemView {
   filterView: string = null; filterText = ""; diffBase: string = null;
   busy: string = null; acts = 0; note: string = null; error: string = null; loading = false; again = false;
   subject: HTMLInputElement; body: HTMLTextAreaElement; listEls: Record<string, HTMLElement> = {}; rowEls: Record<string, HTMLElement[]> = {};
-  headerEl: HTMLElement; navEl: HTMLElement; noteEl: HTMLElement; sectionsEl: HTMLElement; hintsEl: HTMLElement; writing: () => void;
+  headerEl: HTMLElement; noteEl: HTMLElement; sectionsEl: HTMLElement; hintsEl: HTMLElement; writing: () => void;
 
   constructor(leaf: WorkspaceLeaf, public plugin: SmartGit) { super(leaf); }
   getViewType() { return VIEW_GIT; }
@@ -63,7 +63,6 @@ export class GitView extends ItemView {
     const el = this.contentEl;
     el.empty(); el.addClass("smart-git");
     el.tabIndex = -1;
-    this.navEl = el.createDiv("nav-header");
     this.headerEl = el.createDiv("smart-git-header");
     // The commit box: a subject line, and a description while writing.
     const box = el.createDiv("smart-git-commit");
@@ -890,19 +889,6 @@ export class GitView extends ItemView {
   }
 
   renderHeader() {
-    const nav = this.navEl;
-    nav.empty();
-    const buttons = nav.createDiv("nav-buttons-container");
-    const tool = (icon: string, label: string, run: () => void, active = false) => {
-      const b = buttons.createDiv({ cls: "clickable-icon nav-action-button" + (active ? " is-active" : ""), attr: { "aria-label": label } });
-      setIcon(b, icon); b.onclick = run;
-    };
-    tool("download", "Fetch", () => this.run("fetch"));
-    tool("arrow-down-to-line", "Pull (p)", () => this.run("pull"));
-    tool("arrow-up-from-line", "Push (shift-p)", () => this.run("push"));
-    tool("list-tree", "Show files as a tree (`)", () => this.key("`"), this.plugin.settings.tree);
-    tool("refresh-cw", "Refresh (shift-r)", () => this.run("refresh"));
-
     const h = this.headerEl;
     h.empty();
     const crumbs = h.createDiv("smart-git-crumbs");
@@ -912,13 +898,25 @@ export class GitView extends ItemView {
       const c = crumbs.createSpan({ text: name, cls: "smart-git-crumb" + (n === this.stack.length - 1 ? " is-current" : "") });
       if (n < this.stack.length - 1) { c.onclick = () => this.go(this.stack.slice(0, n + 1)); c.setAttr("aria-label", "Back to this repository (esc)"); }
     });
+    // The branch: its menu has the remote commands; the counts push and pull.
     const hd = this.head, branch = h.createDiv("smart-git-branch");
     const op = this.ops.find((o) => o !== "BISECT_LOG");
     if (op) { const o = branch.createSpan({ text: OPS[op], cls: "smart-git-op" }); o.onclick = () => this.act("…", () => this.opMenu(op)); o.setAttr("aria-label", "Continue, skip or abort (m)"); }
-    setIcon(branch.createSpan("smart-git-branch-icon"), "git-branch");
-    branch.createSpan({ text: hd.branch === "(detached)" ? hd.oid.slice(0, 7) : hd.branch || "…" });
-    if (hd.ahead) branch.createSpan({ text: `↑${hd.ahead}`, cls: "smart-git-ahead" });
-    if (hd.behind) branch.createSpan({ text: `↓${hd.behind}`, cls: "smart-git-behind" });
+    const chip = branch.createSpan({ cls: "smart-git-chip", attr: { "aria-label": "Fetch, pull, push" } });
+    setIcon(chip.createSpan("smart-git-branch-icon"), "git-branch");
+    chip.createSpan({ text: hd.branch === "(detached)" ? hd.oid.slice(0, 7) : hd.branch || "…" });
+    chip.onclick = () => {
+      const m = new Menu(), at = chip.getBoundingClientRect();
+      for (const [name, title, icon] of [["fetch", "Fetch", "download"], ["pull", "Pull", "arrow-down-to-line"], ["push", "Push", "arrow-up-from-line"], ["refresh", "Refresh", "refresh-cw"]])
+        m.addItem((it) => it.setTitle(title).setIcon(icon).onClick(() => this.run(name)));
+      m.showAtPosition({ x: at.left, y: at.bottom });
+    };
+    const count = (text: string, cls: string, label: string, name: string) => {
+      const c = branch.createSpan({ text, cls: `smart-git-chip ${cls}`, attr: { "aria-label": label } });
+      c.onclick = () => this.run(name);
+    };
+    if (hd.ahead) count(`↑${hd.ahead}`, "smart-git-ahead", "Push (shift-p)", "push");
+    if (hd.behind) count(`↓${hd.behind}`, "smart-git-behind", "Pull (p)", "pull");
   }
 
   paintNote() {
@@ -951,7 +949,9 @@ export class GitView extends ItemView {
 
   renderSection(p: (typeof PANELS)[number], index: number) {
     const folded = this.plugin.settings.folded.includes(p.id);
-    const sec = this.sectionsEl.createDiv("smart-git-section" + (folded ? " is-folded" : ""));
+    // Only a long list gives up height to the others; a short one keeps all its rows.
+    const long = this.rows(this.viewOf(p.id)).length > 4;
+    const sec = this.sectionsEl.createDiv("smart-git-section" + (folded ? " is-folded" : "") + (long ? " is-long" : ""));
     const head = sec.createDiv("smart-git-section-head");
     for (const [id, label] of p.tabs) {
       const on = (this.tabs[p.id] ?? p.id) === id;
@@ -964,8 +964,14 @@ export class GitView extends ItemView {
       const back = head.createSpan({ text: `‹ ${this.inRemote}`, cls: "smart-git-crumb" });
       back.onclick = (e) => { e.stopPropagation(); this.inRemote = null; this.render(); this.select("branches", 0); };
     }
-    head.createSpan({ text: String(index + 1), cls: "smart-git-faint smart-git-section-key" });
-    const fold = head.createDiv("collapse-icon" + (folded ? " is-collapsed" : ""));
+    const end = head.createDiv("smart-git-section-end");
+    if (p.id === "files" && view === "files") {
+      const t = end.createDiv({ cls: "clickable-icon", attr: { "aria-label": this.plugin.settings.tree ? "Show as a list (`)" : "Show as a tree (`)" } });
+      setIcon(t, this.plugin.settings.tree ? "list-tree" : "list");
+      t.onclick = (e) => { e.stopPropagation(); this.key("`"); };
+    }
+    end.createSpan({ text: String(index + 1), cls: "smart-git-faint" });
+    const fold = end.createDiv("collapse-icon" + (folded ? " is-collapsed" : ""));
     setIcon(fold, "right-triangle");
     head.onclick = () => {
       const f = this.plugin.settings.folded;
@@ -994,7 +1000,6 @@ export class GitView extends ItemView {
     this.listEls[panel] = list;
     const rows = this.rows(view), els: HTMLElement[] = [];
     this.rowEls[panel] = els;
-    list.setCssProps({ "--smart-git-rows": String(Math.min(Math.max(rows.length, 1), 3)) });
     if (!rows.length) list.createDiv({ cls: "smart-git-empty", text: { files: "No changes", submodules: "No submodules", stash: "No stashes", commits: "No commits", tags: "No tags", remotes: "No remotes" }[view] ?? "None" });
     rows.forEach((r, n) => {
       const el = list.createDiv("tree-item-self is-clickable smart-git-row");
