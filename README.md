@@ -49,6 +49,13 @@ The plugin is not in the community directory yet. Install a release by hand:
 
 To build from source instead: `npm install && npm run build`, then copy the same three files.
 
+## Disclosures
+
+- **Runs an external program:** the plugin does nothing on its own; every action runs your system's `git` in the vault's repository (and in submodules).
+- **Network use:** the plugin opens no connections itself. Git talks to your remotes only when you pull, push or fetch, or when you update a submodule.
+- **Files outside the vault:** it reads one optional file, `~/.config/herdr-app/settings.json`, only to borrow the Herdr app's "blocked" colour. Without it the theme's orange is used. It writes nothing outside the vault's repository.
+- No telemetry, no ads, no account or payment.
+
 ## Credits
 
 Ported from [Smart Git](https://github.com/XicuM/herdr-smart-git), the same panel for the Herdr desktop app. Inspired by [lazygit](https://github.com/jesseduffield/lazygit) (MIT, © Jesse Duffield). The graph lanes follow [herdr-git-graph](https://github.com/rabeeh-ta/herdr-git-graph) (MIT).
