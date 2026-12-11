@@ -34,7 +34,20 @@ These are lazygit's defaults. Press `?` in the panel for the full list, or right
 
 ## Requirements
 
-This plugin is desktop only. It runs your system's `git` (2.32 or newer). It can't type passwords for git: to push or pull over ssh, load your key into `ssh-agent`; over https, set up a credential helper.
+- Desktop [Obsidian](https://obsidian.md) 1.7.2 or newer. The plugin is desktop only, because it runs your system's `git`.
+- `git` 2.32 or newer on your `PATH`. Check with `git --version`; on older versions, update git from your package manager or [git-scm.com](https://git-scm.com/downloads).
+- A vault inside a git repository. Run `git init` in the vault folder if it isn't one yet.
+- Git can't ask for passwords here. To push or pull over ssh, load your key into `ssh-agent`; over https, set up a credential helper (`git config --global credential.helper`).
+
+## Installation
+
+The plugin is not in the community directory yet. Install a release by hand:
+
+1. Download `main.js`, `manifest.json` and `styles.css` from the [latest release](https://github.com/XicuM/obsidian-smart-git/releases/latest).
+2. Put them in `<vault>/.obsidian/plugins/smart-git/`.
+3. In **Settings → Community plugins**, reload the list and enable **Smart Git**.
+
+To build from source instead: `npm install && npm run build`, then copy the same three files.
 
 ## Credits
 
