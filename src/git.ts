@@ -1,5 +1,5 @@
 // Running git and reading its output. The parsers are ported from smart-git's git.js
-// (github.com/XicuM/smart-git, mods/smart-git/git.js at e2f673d): fix them in both places.
+// (github.com/XicuM/herdr-smart-git, mods/smart-git/git.js at e2f673d): fix them in both places.
 import { execFile } from "child_process";
 import { writeFileSync } from "fs";
 

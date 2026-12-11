@@ -51,7 +51,7 @@ To build from source instead: `npm install && npm run build`, then copy the same
 
 ## Credits
 
-Ported from [Smart Git](https://github.com/XicuM/smart-git), the same panel for the Herdr desktop app. Inspired by [lazygit](https://github.com/jesseduffield/lazygit) (MIT, © Jesse Duffield). The graph lanes follow [herdr-git-graph](https://github.com/rabeeh-ta/herdr-git-graph) (MIT).
+Ported from [Smart Git](https://github.com/XicuM/herdr-smart-git), the same panel for the Herdr desktop app. Inspired by [lazygit](https://github.com/jesseduffield/lazygit) (MIT, © Jesse Duffield). The graph lanes follow [herdr-git-graph](https://github.com/rabeeh-ta/herdr-git-graph) (MIT).
 
 ## License
 
