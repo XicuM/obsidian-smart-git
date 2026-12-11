@@ -2,10 +2,14 @@
    the theme draws them. This only lays them out and adds what git needs (status colours,
    diff tints), from the theme's variables. */
 
+/* Both views draw edge to edge: the leaf type outranks Obsidian's .view-content padding without !important. */
+.workspace-leaf-content[data-type="smart-git"] > .view-content,
+.workspace-leaf-content[data-type="smart-git-diff"] > .view-content { padding: 0; }
+
 /* The git panel */
 /* Names are full ink, as herdr draws them (Obsidian's tree rows are muted). --smart-git-blocked is
    herdr's "blocked" colour (partly staged, a rebase under way); the panel reads yours from herdr. */
-.smart-git { --nav-item-color: var(--text-normal); --smart-git-blocked: var(--color-orange); display: flex; flex-direction: column; padding: 0 !important; outline: none; overflow: hidden; }
+.smart-git { --nav-item-color: var(--text-normal); --smart-git-blocked: var(--color-orange); display: flex; flex-direction: column; outline: none; overflow: hidden; }
 .smart-git-header { flex: none; display: flex; align-items: center; gap: var(--size-4-2); padding: var(--size-4-3) var(--size-4-3) var(--size-4-2); }
 .smart-git-crumbs { flex: 1 1 auto; min-width: 0; display: flex; gap: var(--size-2-2); overflow: hidden; white-space: nowrap; font-weight: var(--font-semibold); }
 .smart-git-crumb { cursor: var(--cursor); color: var(--text-muted); }
@@ -89,7 +93,7 @@
 .smart-git-ask textarea.smart-git-input { min-height: 6em; }
 
 /* The diff view */
-.smart-git-diff { display: flex; flex-direction: column; padding: 0 !important; outline: none; }
+.smart-git-diff { display: flex; flex-direction: column; outline: none; }
 .smart-git-bar { flex: none; padding: var(--size-2-3) var(--size-4-3); border-bottom: 1px solid var(--background-modifier-border); font-size: var(--font-ui-small); }
 .smart-git-bar-title { display: flex; align-items: center; gap: var(--size-4-2); }
 .smart-git-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
