@@ -46,6 +46,9 @@ export class DiffView extends ItemView {
   shown: Spec = null; texts: { label: string; text: string }[] = []; items: Item[] = []; lines: Line[] = []; cur = 0; anchor: number = null;
   conflict: ConflictPart[] = null; graph: LogRow[] = null; ci = 0; undo: string[] = []; back: Spec = null; gaps = new Set<string>();
   error: string = null; failed: string = null; gen = 0; barEl: HTMLElement; bodyEl: HTMLElement; footEl: HTMLElement;
+  // What a commit, stash or range changes, file by file: their headers in the diff, the list
+  // (a panel beside the diff when wide, else dropped from the pinned bar) and the file at the top.
+  files: Item[] = []; fileEls: HTMLElement[] = []; listEl: HTMLElement; pinEl: HTMLElement; at = -1; drop = false; panel = false;
 
   constructor(leaf: WorkspaceLeaf, public plugin: SmartGit) { super(leaf); }
   getViewType() { return VIEW_DIFF; }
@@ -56,7 +59,10 @@ export class DiffView extends ItemView {
     const el = this.contentEl;
     el.empty(); el.addClass("smart-git-diff"); el.tabIndex = -1;
     this.barEl = el.createDiv("smart-git-bar");
-    this.bodyEl = el.createDiv("smart-git-diff-body");
+    const main = el.createDiv("smart-git-diff-main");
+    this.listEl = main.createDiv("smart-git-files");
+    this.bodyEl = main.createDiv("smart-git-diff-body");
+    this.registerDomEvent(this.bodyEl, "scroll", () => this.spy());
     this.footEl = el.createDiv("smart-git-hints");
     this.registerDomEvent(el, "keydown", (e) => { if (this.key(keyOf(e))) { e.preventDefault(); e.stopPropagation(); } });
     this.load();
@@ -145,7 +151,10 @@ export class DiffView extends ItemView {
   }
 
   // In "auto", the layout follows the pane's width.
-  onResize() { if (!this.graph && !this.conflict && this.items.length && this.sideBySide() !== this.split) this.render(); }
+  onResize() { if (!this.graph && !this.conflict && this.items.length && (this.sideBySide() !== this.split || this.hasPanel() !== this.panel)) this.render(); }
+
+  // Side by side outranks the panel: it shows only when the diff keeps the room it needs beside it.
+  hasPanel() { return this.files.length > 0 && this.contentEl.clientWidth - 241 >= (this.sideBySide() ? 902 : 520); }
 
   render() {
     const s = this.shown, bar = this.barEl, body = this.bodyEl, settings = this.plugin.settings;
@@ -163,14 +172,14 @@ export class DiffView extends ItemView {
       tool("unfold-vertical", "Whole file (f)", settings.wholeFile, () => this.key("f"));
       tool("columns-2", `Layout: ${settings.layout === "auto" ? "side by side when wide" : settings.layout === "split" ? "side by side" : "unified"} (s)`, settings.layout !== "auto" && this.sideBySide(), () => this.key("s"));
     }
-    // How much changed, for a commit, a stash or two refs.
-    const files = this.items.filter((r) => r.kind === "f" && r.adds !== undefined);
-    if (["commit", "stash", "range"].includes(s.kind) && files.length) {
-      const stat = bar.createDiv("smart-git-stat");
-      stat.createSpan({ text: `${files.length} file${files.length > 1 ? "s" : ""} changed` });
-      stat.createSpan({ text: `+${files.reduce((n, f) => n + f.adds, 0)}`, cls: "smart-git-ahead" });
-      stat.createSpan({ text: `-${files.reduce((n, f) => n + f.dels, 0)}`, cls: "smart-git-behind" });
-    }
+    // How much changed, for a commit, a stash or two refs: the pinned bar, and the file list.
+    this.files = ["commit", "stash", "range"].includes(s.kind) && !this.graph ? this.items.filter((r) => r.kind === "f" && r.adds !== undefined) : [];
+    this.fileEls = []; this.at = -1; this.panel = this.hasPanel();
+    if (!this.files.length) this.drop = false;
+    this.pinEl = this.files.length ? bar.createDiv("smart-git-stat") : null;
+    this.pinEl?.toggleClass("is-clickable", !this.panel);
+    if (this.pinEl) this.pinEl.onclick = () => { if (!this.panel) { this.drop = !this.drop; this.paintList(); } };
+    this.paintList();
     if (this.error) body.createDiv({ cls: "smart-git-note is-error", text: this.error });
     if (this.graph) this.renderGraph(this.graph);
     else if (this.conflict) this.renderConflict();
@@ -216,6 +225,7 @@ export class DiffView extends ItemView {
       if (p.kind === "f") {
         endMessage();
         const f = body.createDiv("smart-git-file");
+        if (this.files.includes(r)) this.fileEls.push(f);
         f.createSpan({ text: r.text, cls: "smart-git-file-name" });
         if (r.adds !== undefined) { f.createSpan({ text: `+${r.adds}`, cls: "smart-git-ahead" }); f.createSpan({ text: `-${r.dels}`, cls: "smart-git-behind" }); }
         for (const n of r.notes ?? []) f.createSpan({ text: n, cls: "smart-git-faint" });
@@ -255,7 +265,72 @@ export class DiffView extends ItemView {
       }
     }
     endMessage();
+    // Room after the last file, so its header can reach the top.
+    if (this.fileEls.length) body.createDiv("smart-git-diff-pad");
     this.paint();
+  }
+
+  // A file's status letter, as git's --name-status.
+  letter(f: Item) {
+    const has = (w: string) => f.notes?.some((n) => n.startsWith(w));
+    return has("new file") ? "A" : has("deleted") ? "D" : has("renamed") ? "R" : has("copied") ? "C" : "M";
+  }
+
+  // The file whose header is at or above the top of the diff (-1: above the first).
+  spy() {
+    const top = this.bodyEl.scrollTop + 1;
+    let at = -1;
+    this.fileEls.forEach((el, n) => { if (el.offsetTop <= top) at = n; });
+    if (at !== this.at) { this.at = at; this.paintList(); }
+  }
+
+  // The pinned bar names the file at the top (or how much changed); the list marks it.
+  paintList() {
+    const files = this.files, list = this.listEl, pin = this.pinEl;
+    const counts = (el: HTMLElement, add: number, del: number) => {
+      el.createSpan({ text: `+${add}`, cls: "smart-git-ahead" }); el.createSpan({ text: `-${del}`, cls: "smart-git-behind" });
+    };
+    const letter = (el: HTMLElement, f: Item) => { const l = this.letter(f); el.createSpan({ text: l, cls: `smart-git-letter is-${l}` }); };
+    const split = (f: Item) => { const n = f.text.lastIndexOf("/") + 1; return [f.text.slice(0, n), f.text.slice(n)]; };
+    if (pin) {
+      pin.empty();
+      const cur = files[this.at];
+      if (cur) {
+        const [dir, base] = split(cur);
+        letter(pin, cur); pin.createSpan({ text: dir, cls: "smart-git-faint smart-git-dir" }); pin.createSpan({ text: base, cls: "smart-git-file-name" }); counts(pin, cur.adds, cur.dels);
+        pin.createSpan({ text: `${this.at + 1}/${files.length}`, cls: "smart-git-faint smart-git-of" });
+      } else {
+        pin.createSpan({ text: `${files.length} file${files.length > 1 ? "s" : ""} changed` });
+        counts(pin, files.reduce((n, f) => n + f.adds, 0), files.reduce((n, f) => n + f.dels, 0));
+        pin.createSpan("smart-git-of");
+      }
+      if (!this.panel) setIcon(pin.createSpan("smart-git-chevron"), this.drop ? "chevron-down" : "chevron-right");
+    }
+    list.empty();
+    list.toggleClass("is-panel", this.panel);
+    list.toggleClass("is-drop", !this.panel && this.drop);
+    if (!this.panel && !this.drop) return;
+    if (this.panel) { const h = list.createDiv("smart-git-files-head"); h.createSpan({ text: `${files.length} file${files.length > 1 ? "s" : ""}` }); counts(h, files.reduce((n, f) => n + f.adds, 0), files.reduce((n, f) => n + f.dels, 0)); }
+    const rows = list.createDiv("smart-git-files-rows");
+    files.forEach((f, n) => {
+      const [dir, base] = split(f), row = rows.createDiv("smart-git-files-row" + (n === this.at ? " is-selected" : ""));
+      row.setAttr("aria-label", f.text);
+      letter(row, f); row.createSpan({ text: base, cls: "smart-git-base" }); row.createSpan({ text: dir, cls: "smart-git-faint smart-git-dir" }); counts(row, f.adds, f.dels);
+      row.onclick = () => { this.drop = false; this.toFile(n); this.contentEl.focus(); };
+    });
+    rows.querySelector(".is-selected")?.scrollIntoView({ block: "nearest" });
+  }
+
+  // A file picked in the list: its header at the top, the cursor on its first change.
+  toFile(n: number) {
+    const el = this.fileEls[n];
+    if (!el) return;
+    const after = (a: HTMLElement, b: HTMLElement) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const c = this.lines.findIndex((l) => after(el, l.els[0]));
+    const next = this.fileEls[n + 1];
+    if (c >= 0 && !(next && after(next, this.lines[c].els[0]))) { this.cur = c; this.anchor = null; this.paint(); }
+    this.bodyEl.scrollTop = el.offsetTop;
+    this.spy(); this.paintList();
   }
 
   renderGraph(rows: LogRow[]) {

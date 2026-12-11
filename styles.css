@@ -158,3 +158,28 @@
 .smart-git-lanes .lane-3 { stroke: var(--color-purple); } .smart-git-lanes circle.lane-3 { fill: var(--color-purple); }
 .smart-git-lanes .lane-4 { stroke: var(--color-cyan); } .smart-git-lanes circle.lane-4 { fill: var(--color-cyan); }
 .smart-git-lanes .lane-5 { stroke: var(--color-pink); } .smart-git-lanes circle.lane-5 { fill: var(--color-pink); }
+
+/* The files a commit, stash or range changes: a panel beside the diff, or dropped from the pinned bar */
+.smart-git-diff-main { flex: 1 1 auto; min-height: 0; display: flex; position: relative; }
+.smart-git-diff-main .smart-git-diff-body { position: relative; }
+.smart-git-diff-pad { height: calc(100% - 2em); }
+.smart-git-stat { align-items: center; white-space: nowrap; }
+.smart-git-stat.is-clickable { cursor: var(--cursor); }
+.smart-git-stat .smart-git-dir { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.smart-git-stat .smart-git-file-name { flex: none; }
+.smart-git-of { flex: 1 1 auto; text-align: end; }
+.smart-git-chevron { display: flex; color: var(--text-faint); }
+.smart-git-chevron svg { width: var(--icon-xs); height: var(--icon-xs); }
+.smart-git-files { display: none; flex-direction: column; font-size: var(--font-ui-small); background: var(--background-primary); }
+.smart-git-files.is-panel { display: flex; flex: none; width: 240px; border-right: 1px solid var(--background-modifier-border); }
+.smart-git-files.is-drop { display: flex; position: absolute; top: 0; left: 0; right: 0; max-height: calc(12 * 1.9em); z-index: 2; border-bottom: 1px solid var(--background-modifier-border); box-shadow: var(--shadow-s); }
+.smart-git-files-head { flex: none; display: flex; gap: var(--size-4-2); padding: var(--size-2-2) var(--size-4-3); border-bottom: 1px solid var(--background-modifier-border); font-weight: var(--font-semibold); }
+.smart-git-files-rows { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.smart-git-files-row { display: flex; align-items: center; gap: var(--size-4-1); padding: 0 var(--size-4-3); line-height: 1.9em; white-space: nowrap; cursor: var(--cursor); }
+.smart-git-files-row:hover { background: var(--background-modifier-hover); }
+.smart-git-files-row.is-selected { background: var(--background-modifier-active-hover); }
+.smart-git-base { flex: none; max-width: 70%; overflow: hidden; text-overflow: ellipsis; }
+.smart-git-files-row .smart-git-dir { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.smart-git-letter { flex: none; width: 1ch; font-family: var(--font-monospace); font-weight: var(--font-semibold); color: var(--color-yellow); }
+.smart-git-letter.is-A { color: var(--color-green); }
+.smart-git-letter.is-D { color: var(--color-red); }
