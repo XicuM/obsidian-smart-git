@@ -49,6 +49,7 @@ export class DiffView extends ItemView {
   // What a commit, stash or range changes, file by file: their headers in the diff, the list
   // (a panel beside the diff when wide, else dropped from the pinned bar) and the file at the top.
   files: Item[] = []; fileEls: HTMLElement[] = []; listEl: HTMLElement; pinEl: HTMLElement; at = -1; drop = false; panel = false;
+  dx = 0; maxDx = 0;
 
   constructor(leaf: WorkspaceLeaf, public plugin: SmartGit) { super(leaf); }
   getViewType() { return VIEW_DIFF; }
@@ -63,6 +64,11 @@ export class DiffView extends ItemView {
     this.listEl = main.createDiv("smart-git-files");
     this.bodyEl = main.createDiv("smart-git-diff-body");
     this.registerDomEvent(this.bodyEl, "scroll", () => this.spy());
+    this.registerDomEvent(this.bodyEl, "wheel", (e) => {
+      if (!this.split || this.plugin.settings.wrap) return;
+      const d = e.shiftKey ? (e.deltaY || e.deltaX) : Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : 0;
+      if (d && this.maxDx > 0) { e.preventDefault(); this.scrollX(d); }
+    }, { passive: false });
     this.footEl = el.createDiv("smart-git-hints");
     this.registerDomEvent(el, "keydown", (e) => { if (this.key(keyOf(e))) { e.preventDefault(); e.stopPropagation(); } });
     this.load();
@@ -77,7 +83,7 @@ export class DiffView extends ItemView {
     const gen = ++this.gen;
     // The same thing again (changed on disk, or a line staged): keep the place.
     const same = s.kind === this.shown?.kind && s.title === this.shown?.title;
-    if (!same) this.gaps = new Set();
+    if (!same) { this.gaps = new Set(); this.dx = 0; }
     const whole = this.plugin.settings.wholeFile;
     void (async () => {
       const texts: { label: string; text: string }[] = [], items: Item[] = [];
@@ -151,7 +157,27 @@ export class DiffView extends ItemView {
   }
 
   // In "auto", the layout follows the pane's width.
-  onResize() { if (!this.graph && !this.conflict && this.items.length && (this.sideBySide() !== this.split || this.hasPanel() !== this.panel)) this.render(); }
+  onResize() {
+    if (!this.graph && !this.conflict && this.items.length && (this.sideBySide() !== this.split || this.hasPanel() !== this.panel)) this.render();
+    else if (this.split && !this.plugin.settings.wrap) this.measureX();
+  }
+
+  scrollX(delta: number) {
+    this.dx = Math.max(0, Math.min(this.maxDx, this.dx + delta));
+    this.bodyEl.setCssProps({ "--smart-git-dx": `${this.dx}px` });
+  }
+
+  measureX() {
+    this.bodyEl.setCssProps({ "--smart-git-dx": "0px" });
+    if (this.split && !this.plugin.settings.wrap) {
+      let max = 0;
+      this.bodyEl.querySelectorAll<HTMLElement>(".smart-git-pair .smart-git-text").forEach((el) => {
+        max = Math.max(max, el.scrollWidth - el.clientWidth);
+      });
+      this.maxDx = max;
+    } else this.maxDx = 0;
+    this.scrollX(0);
+  }
 
   // Side by side outranks the panel: it shows only when the diff keeps the room it needs beside it.
   hasPanel() { return this.files.length > 0 && this.contentEl.clientWidth - 241 >= (this.sideBySide() ? 902 : 520); }
@@ -160,6 +186,7 @@ export class DiffView extends ItemView {
     const s = this.shown, bar = this.barEl, body = this.bodyEl, settings = this.plugin.settings;
     const top = body.scrollTop;
     bar.empty(); body.empty(); this.lines = [];
+    body.toggleClass("is-wrap", settings.wrap);
     const title = bar.createDiv("smart-git-bar-title");
     if (this.back) { const b = title.createSpan({ text: "‹ Graph", cls: "smart-git-crumb" }); b.onclick = () => { const to = this.back; this.back = null; this.plugin.show(to, false); }; }
     title.createSpan({ text: s.title, cls: "smart-git-title" });
@@ -168,9 +195,10 @@ export class DiffView extends ItemView {
       const b = tools.createDiv({ cls: "clickable-icon" + (on ? " is-active" : ""), attr: { "aria-label": label } });
       setIcon(b, icon); b.onclick = run;
     };
-    if (!this.graph && !this.conflict) {
-      tool("unfold-vertical", "Whole file (f)", settings.wholeFile, () => this.key("f"));
-      tool("columns-2", `Layout: ${settings.layout === "auto" ? "side by side when wide" : settings.layout === "split" ? "side by side" : "unified"} (s)`, settings.layout !== "auto" && this.sideBySide(), () => this.key("s"));
+    if (!this.graph) {
+      if (!this.conflict) tool("unfold-vertical", "Whole file (f)", settings.wholeFile, () => this.key("f"));
+      tool("wrap-text", "Wrap long lines (w)", settings.wrap, () => this.key("w"));
+      if (!this.conflict) tool("columns-2", `Layout: ${settings.layout === "auto" ? "side by side when wide" : settings.layout === "split" ? "side by side" : "unified"} (s)`, settings.layout !== "auto" && this.sideBySide(), () => this.key("s"));
     }
     // How much changed, for a commit, a stash or two refs: the pinned bar, and the file list.
     this.files = ["commit", "stash", "range"].includes(s.kind) && !this.graph ? this.items.filter((r) => r.kind === "f" && r.adds !== undefined) : [];
@@ -186,6 +214,7 @@ export class DiffView extends ItemView {
     else if (s.kind === "conflict") body.createDiv({ cls: "pane-empty", text: `${s.path} has no markers to pick from (a submodule, or one side deleted it): enter on it in the panel keeps one side.` });
     else if (!this.items.length) body.createDiv({ cls: "pane-empty", text: "No changes" });
     else this.renderDiff(this.split = this.sideBySide());
+    this.measureX();
     this.paintFoot();
     body.scrollTop = top;
   }
@@ -380,7 +409,7 @@ export class DiffView extends ItemView {
     const s = this.shown, label = this.texts[this.lines[this.cur]?.row.src]?.label;
     const hints = this.conflict ? ["j/k conflict", "o ours", "t theirs", "b both", "u undo"]
       : this.graph ? ["click a commit to open it"]
-      : ["j/k line", "v range", "a hunk", ...(s.kind === "commit" ? ["space move out of commit"] : s.kind === "file" ? [label === "Staged changes" ? "space unstage" : "space stage", "d discard"] : []), "f full file", "s layout"];
+      : ["j/k line", "v range", "a hunk", ...(s.kind === "commit" ? ["space move out of commit"] : s.kind === "file" ? [label === "Staged changes" ? "space unstage" : "space stage", "d discard"] : []), "f full file", "w wrap", "s layout"];
     this.footEl.setText([...hints, "esc back"].join(" · "));
   }
 
@@ -433,8 +462,11 @@ export class DiffView extends ItemView {
       d: () => s?.kind === "file" && this.discardLines(),
       s: () => { settings.layout = ({ auto: "split", split: "unified", unified: "auto" } as const)[settings.layout]; void this.plugin.saveSettings(); this.render(); },
       f: () => { settings.wholeFile = !settings.wholeFile; this.gaps = new Set(); void this.plugin.saveSettings(); this.load(); },
+      H: () => this.scrollX(-64),
+      L: () => this.scrollX(64),
     };
     keys.down = keys.j; keys.up = keys.k;
+    keys.w = () => { settings.wrap = !settings.wrap; void this.plugin.saveSettings(); this.render(); };
     keys.esc = () => { void this.plugin.openPanel(); };
     const run = keys[k];
     if (!run) return false;

@@ -15,6 +15,7 @@ const DEFAULTS = {
   tree: true,
   // "auto" is side by side once the diff pane is 900px wide (VS Code's breakpoint), as in herdr.
   layout: "auto" as "auto" | "split" | "unified",
+  wrap: true,
   wholeFile: false,
   rebasePull: false,
 };

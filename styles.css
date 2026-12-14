@@ -119,12 +119,16 @@
 .smart-git-hunk { padding: 0 var(--size-4-3); color: var(--text-faint); white-space: pre; overflow: hidden; text-overflow: ellipsis; }
 
 .smart-git-line { display: flex; white-space: pre; min-height: 1.55em; }
-.smart-git-pair { display: grid; grid-template-columns: 1fr 1fr; }
+.smart-git-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 .smart-git-pair .smart-git-line { overflow: hidden; }
 .smart-git-pair .smart-git-line + .smart-git-line { border-inline-start: 1px solid var(--background-modifier-border); }
 .smart-git-num { flex: none; width: 4ch; padding-inline-end: 1ch; text-align: end; color: var(--text-faint); user-select: none; }
 .smart-git-sign { flex: none; width: 2ch; text-align: center; color: var(--text-faint); user-select: none; }
 .smart-git-text { flex: 1; padding-inline-end: var(--size-4-3); }
+.smart-git-diff-body.is-wrap .smart-git-line { white-space: pre-wrap; overflow-wrap: anywhere; }
+.smart-git-diff-body.is-wrap .smart-git-text { min-width: 0; }
+.smart-git-diff-body:not(.is-wrap) > .smart-git-line { min-width: max-content; }
+.smart-git-diff-body:not(.is-wrap) .smart-git-pair .smart-git-text { min-width: 0; overflow: hidden; text-indent: calc(-1 * var(--smart-git-dx, 0px)); }
 .smart-git-line.kind-head { padding-inline-start: var(--size-4-3); color: var(--text-muted); }
 .smart-git-line.kind-add { background: rgba(var(--color-green-rgb), 0.08); }
 .smart-git-line.kind-del { background: rgba(var(--color-red-rgb), 0.08); }
