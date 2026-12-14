@@ -63,11 +63,15 @@ export default class SmartGit extends Plugin {
   reloadDiff() { for (const d of this.diffs) d.load(); }
 
   async openDiff() {
-    let leaf: WorkspaceLeaf = this.app.workspace.getLeavesOfType(VIEW_DIFF)[0];
+    const ws = this.app.workspace;
+    let leaf: WorkspaceLeaf = ws.getLeavesOfType(VIEW_DIFF)[0];
     if (!leaf) {
-      // An empty tab takes it; otherwise it opens beside the note.
-      const recent = this.app.workspace.getMostRecentLeaf();
-      leaf = recent?.view.getViewType() === "empty" ? recent : this.app.workspace.getLeaf("split", "vertical");
+      // An empty tab takes it; otherwise it opens beside the note, on the side of the git panel.
+      const recent = ws.getMostRecentLeaf();
+      const before = ws.getLeavesOfType(VIEW_GIT)[0]?.getRoot() === ws.leftSplit;
+      leaf = recent?.view.getViewType() === "empty" ? recent
+        : recent ? ws.createLeafBySplit(recent, "vertical", before)
+        : ws.getLeaf("split", "vertical");
       await leaf.setViewState({ type: VIEW_DIFF, active: false });
     }
     return leaf;
