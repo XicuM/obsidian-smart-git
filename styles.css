@@ -19,6 +19,11 @@
 .smart-git-branch-icon { display: flex; --icon-size: var(--icon-xs); }
 .smart-git-chip { display: flex; align-items: center; gap: var(--size-2-1); padding: var(--size-2-1) var(--size-2-2); border-radius: var(--radius-s); cursor: var(--cursor); }
 .smart-git-chip:hover { background-color: var(--background-modifier-hover); color: var(--text-normal); }
+.smart-git-sync { background-color: var(--background-modifier-hover); gap: var(--size-2-2); }
+.smart-git-sync:hover { background-color: var(--background-modifier-active-hover); }
+.smart-git-sync.is-syncing { cursor: default; }
+.smart-git-sync-spin { display: flex; --icon-size: var(--icon-xs); animation: smart-git-spin 1s linear infinite; }
+@keyframes smart-git-spin { to { transform: rotate(360deg); } }
 .smart-git-ahead { color: var(--color-green); }
 .smart-git-behind { color: var(--color-red); }
 .smart-git-faint { color: var(--text-faint); }

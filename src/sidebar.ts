@@ -855,6 +855,10 @@ export class GitView extends ItemView {
   run(name: string) {
     if (name === "pull") this.act("Pulling…", () => this.remote(["pull", "--no-edit", ...(this.plugin.settings.rebasePull ? ["--rebase", "--autostash"] : [])]));
     else if (name === "push") this.act("Pushing…", () => this.push());
+    else if (name === "sync") this.act("Syncing…", async () => {
+      await this.remote(["pull", "--no-edit", ...(this.plugin.settings.rebasePull ? ["--rebase", "--autostash"] : [])]);
+      await this.push();
+    });
     else if (name === "fetch") this.act("Fetching…", () => this.remote(["fetch", "--all", "--prune"]));
     else if (name === "undo") this.act("Undoing…", () => this.undo());
     else if (name === "refresh") { this.raw = ""; void this.refresh(); }
@@ -953,12 +957,20 @@ export class GitView extends ItemView {
         m.addItem((it) => it.setTitle(title).setIcon(icon).onClick(() => this.run(name)));
       m.showAtPosition({ x: at.left, y: at.bottom });
     };
-    const count = (text: string, cls: string, label: string, name: string) => {
-      const c = branch.createSpan({ text, cls: `smart-git-chip ${cls}`, attr: { "aria-label": label } });
-      c.onclick = () => this.run(name);
-    };
-    if (hd.ahead) count(`↑${hd.ahead}`, "smart-git-ahead", "Push (shift-p)", "push");
-    if (hd.behind) count(`↓${hd.behind}`, "smart-git-behind", "Pull (p)", "pull");
+    const syncing = Boolean(this.busy) && ["Pulling…", "Pushing…", "Fetching…", "Syncing…"].includes(this.busy);
+    const ahead = hd.upstream ? hd.ahead : (hd.branch && hd.branch !== "(detached)" && this.remotes.length ? this.unpushed.size : 0);
+    const behind = hd.behind || 0;
+    if (syncing || ahead > 0 || behind > 0) {
+      const tip = syncing ? this.busy : behind && ahead ? `Sync: pull ${behind}, push ${ahead}` : behind ? `Pull ${behind} commit${behind > 1 ? "s" : ""} (p)` : `Push ${ahead} commit${ahead > 1 ? "s" : ""} (P)`;
+      const btn = branch.createSpan({ cls: "smart-git-chip smart-git-sync" + (syncing ? " is-syncing" : ""), attr: { "aria-label": tip } });
+      if (syncing) {
+        setIcon(btn.createSpan("smart-git-sync-spin"), "refresh-cw");
+      } else {
+        if (behind > 0) btn.createSpan({ text: `↓${behind}`, cls: "smart-git-behind" });
+        if (ahead > 0) btn.createSpan({ text: `↑${ahead}`, cls: "smart-git-ahead" });
+        btn.onclick = () => this.run(behind > 0 && ahead > 0 ? "sync" : behind > 0 ? "pull" : "push");
+      }
+    }
   }
 
   // What the repo is in the middle of, and the modes that change what lists show; a click does what the hint says.
@@ -981,6 +993,7 @@ export class GitView extends ItemView {
 
   paintNote() {
     if (!this.noteEl) return;
+    if (this.headerEl) this.renderHeader();
     const text = this.busy && this.busy !== "…" ? this.busy : this.note ?? (this.error && this.repo ? this.error : null);
     this.noteEl.toggleClass("is-error", Boolean(!this.busy && (this.note || this.error)));
     this.noteEl.toggle(Boolean(text));
